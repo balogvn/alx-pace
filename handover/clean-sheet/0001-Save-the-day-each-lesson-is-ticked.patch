@@ -1,0 +1,485 @@
+From a8cd6463bfd3cc8d97a3daa97492f61946c1732a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 02:34:21 +0000
+Subject: [PATCH 1/2] Save the day each lesson is ticked
+
+completedLessons says what was ticked, never when, so nothing can work out
+how fast a learner has been going lately, and the dates can't be recovered
+afterwards. Each tick now also saves its local date in alx-tick-dates, on the
+learner's own device. Nothing on screen shows it yet.
+
+Weeks ticked in one go through "Already started?" stay undated, because they
+were finished some earlier day. A lesson unticked and ticked again the same
+day keeps the date it had. Reset clears the dates with everything else.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
+---
+ CLAUDE.md                      |   3 +
+ README.md                      |   8 ++-
+ src/App.jsx                    |   3 +-
+ src/App.tickDates.test.js      | 126 +++++++++++++++++++++++++++++++++
+ src/hooks/useLearnerProfile.js |  72 +++++++++++++------
+ src/lib/handoff.js             |   6 +-
+ src/lib/tickDates.js           |  49 +++++++++++++
+ src/lib/tickDates.test.js      |  46 ++++++++++++
+ 8 files changed, 289 insertions(+), 24 deletions(-)
+ create mode 100644 src/App.tickDates.test.js
+ create mode 100644 src/lib/tickDates.js
+ create mode 100644 src/lib/tickDates.test.js
+
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 5bbf992..1f9fcb6 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -178,6 +178,9 @@ across, and the rules encode real reasoning:
+   which can only ever produce a *prompt*, never a claim.
+ - **`alx-metrics-day` never travels** — it would hide a learner's first day on the
+   new origin from the analytics.
++- **`alx-tick-dates` doesn't travel**: it is newer than the old address, so nobody
++  arriving from it has any. A bridge for a future move must carry it; it can't be
++  rebuilt.
+ - **`program` never travels — it is derived.** Everyone at the old address was a
+   DA learner, so `applyHandoff` pins `program='da'` when it brings progress and
+   no program is chosen here (absent or `''`). `main.jsx` runs the handoff
+diff --git a/README.md b/README.md
+index 1e3f804..25bccbd 100644
+--- a/README.md
++++ b/README.md
+@@ -316,6 +316,7 @@ only when the learner ticks or the week turns.
+ | `alx-theme` | `"light"` \| `"dark"` | `"light"` | yes |
+ | `alx-lang` | `"en"` \| `"fr"` \| `"ar"` | browser language | yes |
+ | `alx-celebrated` | JSON array of milestone ids already shown, or passed over by *Already started?* (`module:DA-1`, `module:CC-2`, `programme` for DA, `programme:cc` / `programme:gd`) | `[]` | yes (unioned) |
++| `alx-tick-dates` | JSON object, lesson id → the day it was ticked (`{"da-1-w1-ways-of-work":"2026-12-22"}`). Ticks from before this was saved, and those *Already started?* makes, have none. Nothing shows it yet: it is there because it cannot be recovered later | `{}` | **no** — see below |
+ | `alx-reminders` | reminder mode | unset | **no** — see below |
+ | `alx-metrics-day` | analytics dedupe stamp | unset | **no** — see below |
+ | `alx-handoff-done` | ISO date the handoff ran | unset | n/a |
+@@ -369,12 +370,14 @@ is indistinguishable from work never done. Everything else is written only if
+ the new origin has nothing there, so a stale bookmark cannot overwrite a date
+ the learner has since set. The whole thing runs at most once per device.
+ 
+-**Two keys deliberately stay behind.** `alx-reminders` records that the learner
++**Three keys deliberately stay behind.** `alx-reminders` records that the learner
+ granted notification permission — permission is origin-scoped and does *not*
+ survive the move, so carrying the flag across would leave the app promising a
+ weekly nudge it can never send. `alx-metrics-day` is the once-per-day analytics
+ dedupe stamp; carrying it would suppress the learner's first day on the new
+-origin from the counts.
++origin from the counts. `alx-tick-dates` is newer than the old address, so nobody
++arriving from it has any; if the app ever moves again, carry it, because it
++cannot be rebuilt.
+ 
+ **But dropping the reminder flag silently is its own failure.** A learner who
+ had reminders on would find their Monday nudge simply stops, with nothing to
+@@ -411,6 +414,7 @@ src/
+ │   ├── pacing.js            # deterministic date/pacing engine (pure)
+ │   ├── paceStatus.js        # behind / on-track / ahead, catch-up list, forecast
+ │   ├── slogans.js           # ALX motivational slogans
++│   ├── tickDates.js         # which day each lesson was ticked (pure)
+ │   └── appUrl.js            # canonical address + per-program share URLs
+ ├── hooks/
+ │   ├── useLocalStorage.js   # defensive persisted state (pure updaters, cross-tab sync)
+diff --git a/src/App.jsx b/src/App.jsx
+index 900290a..35207a3 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -292,7 +292,8 @@ export default function App() {
+   const tickWeeksBefore = useCallback(() => {
+     const ids = earlierWeeks.items.filter((l) => !completedSet.has(l.id)).map((l) => l.id)
+     const crossed = milestonesCrossed(schedule, completedSet, ids, program, celebrated)
+-    setLessonsCompleted(ids, true)
++    // Finished on ALX some earlier day, so not dated today (tickDates.js).
++    setLessonsCompleted(ids, true, { dated: false })
+     if (crossed.length > 0) {
+       setCelebrated((prev) => [...(Array.isArray(prev) ? prev : []), ...crossed])
+     }
+diff --git a/src/App.tickDates.test.js b/src/App.tickDates.test.js
+new file mode 100644
+index 0000000..ad1d1d9
+--- /dev/null
++++ b/src/App.tickDates.test.js
+@@ -0,0 +1,126 @@
++// @vitest-environment jsdom
++import { act, createElement } from 'react'
++import { createRoot } from 'react-dom/client'
++import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
++
++import App from './App'
++import { LanguageProvider } from './i18n/LanguageContext'
++import { translations } from './i18n/translations'
++import { toISODateString } from './lib/pacing'
++import { SCHEDULES } from './lib/schedule'
++
++/*
++  Each tick is saved with its date (src/lib/tickDates.js), from the checkboxes
++  a learner taps to localStorage. Nothing on the page shows it, so a mistake
++  here would go unnoticed until the dates are wanted, and by then it could not
++  be put right.
++*/
++
++const en = translations.en
++const da = SCHEDULES.da
++const week = (n) => da.lessons.filter((l) => l.week === n).map((l) => l.id)
++/** Local noon on a day in January 2027, the month these learners are in. */
++const jan = (day) => new Date(2027, 0, day, 12)
++const saved = () => JSON.parse(window.localStorage.getItem('alx-tick-dates') ?? '{}')
++const ticked = () => JSON.parse(window.localStorage.getItem('completedLessons') ?? '[]')
++
++let container
++let root
++
++beforeEach(() => {
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true
++  vi.useFakeTimers({ now: jan(4) })
++  window.localStorage.clear()
++  container = document.createElement('div')
++  document.body.appendChild(container)
++})
++
++afterEach(() => {
++  if (root) act(() => root.unmount())
++  root = null
++  container.remove()
++  vi.useRealTimers()
++})
++
++function visit(storage = {}) {
++  if (root) act(() => root.unmount())
++  for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value)
++  root = createRoot(container)
++  act(() => {
++    root.render(createElement(LanguageProvider, null, createElement(App)))
++  })
++}
++
++const click = (el) => act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })))
++const button = (text) =>
++  [...container.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(text))
++/** The checkbox of a lesson in this week's checklist. */
++const box = (id) => {
++  const { title } = da.lessons.find((l) => l.id === id)
++  return [...container.querySelectorAll('[role="checkbox"]')].find(
++    (b) => document.getElementById(b.getAttribute('aria-labelledby')).textContent === title,
++  )
++}
++/** A Data Analytics learner whose Week 1 starts on 4 January. */
++const learner = { program: 'da', startDate: toISODateString(jan(4)) }
++
++describe('the date of each tick', () => {
++  it('is saved with the tick, as the learner’s own day', () => {
++    visit(learner)
++    const [first, second] = week(1)
++    click(box(first))
++    vi.setSystemTime(new Date(2027, 0, 6, 23, 59))
++    click(box(second))
++    expect(ticked()).toEqual([first, second])
++    expect(saved()).toEqual({ [first]: '2027-01-04', [second]: '2027-01-06' })
++  })
++
++  it('goes with an untick, and survives a tick put straight back', () => {
++    visit(learner)
++    const [first] = week(1)
++    click(box(first))
++    vi.setSystemTime(jan(7))
++    click(box(first))
++    expect(saved()).toEqual({})
++    click(box(first))
++    expect(saved()).toEqual({ [first]: '2027-01-04' })
++  })
++
++  it('leaves ticks made before dates were saved undated', () => {
++    const [first, second] = week(1)
++    visit({ ...learner, completedLessons: JSON.stringify([first]) })
++    click(box(second))
++    expect(saved()).toEqual({ [second]: '2027-01-04' })
++  })
++
++  it('is not made up for weeks finished before the learner found Pace', () => {
++    vi.setSystemTime(jan(20))
++    visit(learner)
++    click(button('Yes, tick'))
++    expect(ticked()).toEqual([...week(1), ...week(2)])
++    expect(saved()).toEqual({})
++  })
++
++  it('keeps a lesson’s own date when its whole week is marked complete', () => {
++    visit(learner)
++    const [first, ...rest] = week(1)
++    click(box(first))
++    vi.setSystemTime(jan(6))
++    click(button(en.markWeekComplete))
++    expect(saved()).toEqual({
++      [first]: '2027-01-04',
++      ...Object.fromEntries(rest.map((id) => [id, '2027-01-06'])),
++    })
++  })
++
++  it('leaves another program’s dates alone, and is cleared by a reset', () => {
++    visit({ ...learner, 'alx-tick-dates': JSON.stringify({ 'cc-x': '2026-12-01' }) })
++    const [first] = week(1)
++    click(box(first))
++    expect(saved()).toEqual({ 'cc-x': '2026-12-01', [first]: '2027-01-04' })
++
++    click(button(en.resetButton))
++    click(button(en.resetYes))
++    expect(saved()).toEqual({})
++  })
++})
+diff --git a/src/hooks/useLearnerProfile.js b/src/hooks/useLearnerProfile.js
+index 6a00204..eb6f209 100644
+--- a/src/hooks/useLearnerProfile.js
++++ b/src/hooks/useLearnerProfile.js
+@@ -1,7 +1,9 @@
+-import { useCallback, useMemo } from 'react'
++import { useCallback, useMemo, useRef } from 'react'
+ import { useLocalStorage } from './useLocalStorage'
+ import { getSchedule } from '../lib/schedule'
+ import { PROGRAM_KEY, isProgramId } from '../lib/programs'
++import { toISODateString } from '../lib/pacing'
++import { addTickDates, removeTickDates } from '../lib/tickDates'
+ 
+ /**
+  * Zero-login learner profile persisted entirely in localStorage.
+@@ -12,6 +14,8 @@ import { PROGRAM_KEY, isProgramId } from '../lib/programs'
+  *                        shows a "Your name" placeholder rather than filler)
+  *   - startDate         (ISO date string, e.g. "2026-01-15")
+  *   - completedLessons  (JSON array of lesson ids)
++ *   - alx-tick-dates    (JSON object: lesson id → the day it was ticked, for
++ *                        the ticks that have one — see src/lib/tickDates.js)
+  *
+  * Lesson ids are namespaced by module code (da-…, cc-…, gd-…), so one
+  * completedLessons array safely holds every program's progress: switching
+@@ -30,6 +34,7 @@ const LEGACY_DEFAULT_NAME = 'ALX Tech Fellow'
+ const KEY_NAME = 'learnerName'
+ const KEY_START = 'startDate'
+ const KEY_COMPLETED = 'completedLessons'
++const KEY_TICK_DATES = 'alx-tick-dates'
+ 
+ export function useLearnerProfile() {
+   const [storedProgram, setStoredProgram] = useLocalStorage(PROGRAM_KEY, '', { raw: true })
+@@ -49,6 +54,9 @@ export function useLearnerProfile() {
+   const learnerName = storedName === LEGACY_DEFAULT_NAME ? '' : storedName
+   const [startDate, setStartDate] = useLocalStorage(KEY_START, '', { raw: true })
+   const [completedRaw, setCompletedRaw] = useLocalStorage(KEY_COMPLETED, [])
++  const [, setTickDates] = useLocalStorage(KEY_TICK_DATES, {})
++  // The dates today's unticks took away, for a tick put straight back.
++  const undone = useRef(null)
+ 
+   // Guardrail: coerce whatever is in storage into a clean, deduplicated array
+   // of known ids, so the visible count can never disagree with the percent.
+@@ -70,30 +78,52 @@ export function useLearnerProfile() {
+     Boolean(program || learnerName || startDate) ||
+     (Array.isArray(completedRaw) && completedRaw.length > 0)
+ 
+-  const toggleLesson = useCallback(
+-    (id) => {
+-      if (!validIds.has(id)) return
+-      setCompletedRaw((prev) => {
+-        const list = Array.isArray(prev) ? prev : []
+-        return list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
+-      })
+-    },
+-    [setCompletedRaw, validIds],
+-  )
+-
+-  const setLessonsCompleted = useCallback(
+-    (ids, completed) => {
+-      const target = new Set(ids.filter((id) => validIds.has(id)))
++  /*
++    Ticks (`completed` true), unticks (false) or toggles (left out) `ids`, and
++    dates the ones that changed: a lesson already ticked keeps its date when
++    its whole week is marked complete. What each id changes to is read from
++    the saved list, never from the last render, so two taps in quick
++    succession cannot disagree.
++  */
++  const changeTicks = useCallback(
++    (ids, completed, dated) => {
++      const ticked = []
++      const unticked = []
+       setCompletedRaw((prev) => {
+         const list = new Set(Array.isArray(prev) ? prev : [])
+-        for (const id of target) {
+-          if (completed) list.add(id)
+-          else list.delete(id)
++        for (const id of ids) {
++          if (!validIds.has(id) || list.has(id) === completed) continue
++          if (list.delete(id)) unticked.push(id)
++          else {
++            list.add(id)
++            ticked.push(id)
++          }
+         }
+         return Array.from(list)
+       })
++
++      const day = toISODateString(new Date())
++      if (unticked.length > 0) {
++        setTickDates((prev) => {
++          const removed = removeTickDates(prev, unticked, day, undone.current)
++          undone.current = removed.undone
++          return removed.dates
++        })
++      }
++      if (ticked.length > 0 && dated) {
++        setTickDates((prev) => addTickDates(prev, ticked, day, undone.current))
++      }
+     },
+-    [setCompletedRaw, validIds],
++    [setCompletedRaw, setTickDates, validIds],
++  )
++
++  const toggleLesson = useCallback((id) => changeTicks([id], undefined, true), [changeTicks])
++
++  // `dated: false` is for work done on some earlier, unknown day: the weeks
++  // "Already started?" ticks in one go.
++  const setLessonsCompleted = useCallback(
++    (ids, completed, { dated = true } = {}) => changeTicks(ids, completed, dated),
++    [changeTicks],
+   )
+ 
+   const updateProgram = useCallback(
+@@ -122,7 +152,9 @@ export function useLearnerProfile() {
+     setLearnerName(DEFAULT_NAME)
+     setStartDate('')
+     setCompletedRaw([])
+-  }, [setStoredProgram, setLearnerName, setStartDate, setCompletedRaw])
++    setTickDates({})
++    undone.current = null
++  }, [setStoredProgram, setLearnerName, setStartDate, setCompletedRaw, setTickDates])
+ 
+   return {
+     program,
+diff --git a/src/lib/handoff.js b/src/lib/handoff.js
+index b62d34f..40e5866 100644
+--- a/src/lib/handoff.js
++++ b/src/lib/handoff.js
+@@ -16,7 +16,7 @@
+  * architecture and this keeps it that way.
+  *
+  * WHAT DELIBERATELY DOES NOT TRAVEL
+- * Two keys are excluded on purpose, and the exclusions matter more than the
++ * These keys are excluded on purpose, and the exclusions matter more than the
+  * inclusions:
+  *
+  *   alx-reminders    records that the learner granted notification permission
+@@ -31,6 +31,10 @@
+  *                    from the counts, understating exactly the number this
+  *                    move is meant to let us watch.
+  *
++ *   alx-tick-dates   newer than the old address, so nobody arriving from it
++ *                    has any. If the app ever moves again, carry it: it
++ *                    cannot be rebuilt.
++ *
+  * THE CODEC IS MIRRORED IN bridge/index.html
+  * The bridge page cannot import from here — it is a single dependency-free
+  * file served by a different repository. handoff.test.js reads that file off
+diff --git a/src/lib/tickDates.js b/src/lib/tickDates.js
+new file mode 100644
+index 0000000..27a230b
+--- /dev/null
++++ b/src/lib/tickDates.js
+@@ -0,0 +1,49 @@
++/**
++ * The day each lesson was ticked: `{ "<lesson id>": "2026-12-22" }`, the
++ * learner's own calendar date, kept beside `completedLessons` and never sent
++ * anywhere.
++ *
++ * Nothing on screen reads it yet. It is saved now because it cannot be worked
++ * out later: `completedLessons` says what was ticked, not when, so a plan based
++ * on how fast someone has been going lately has nothing to go on without it.
++ *
++ * AN UNDATED TICK IS NOT A MISTAKE
++ * A lesson ticked before this existed, or through "Already started?" (finished
++ * on ALX, some earlier day), has no date. Dating it today would claim weeks of
++ * work for one afternoon, which is worse than not knowing.
++ */
++
++const asDates = (value) =>
++  value && typeof value === 'object' && !Array.isArray(value) ? value : {}
++
++/**
++ * `dates` with `ids`, all newly ticked, dated `day`.
++ *
++ * `undone` is what removeTickDates last took away. A lesson unticked and
++ * ticked again on the same day keeps what it had: a slip of the thumb, or the
++ * double click that copies a lesson's title and toggles it twice (LessonRow),
++ * is not the lesson being done again.
++ */
++export function addTickDates(dates, ids, day, undone) {
++  const next = { ...asDates(dates) }
++  for (const id of ids) {
++    const before = undone?.day === day ? undone.dates[id] : undefined
++    if (before === undefined) next[id] = day
++    else if (before) next[id] = before
++  }
++  return next
++}
++
++/**
++ * `dates` without `ids`, all just unticked, and what that took away: each
++ * lesson's date, or `''` for one that had none.
++ */
++export function removeTickDates(dates, ids, day, undone) {
++  const next = { ...asDates(dates) }
++  const taken = undone?.day === day ? { ...undone.dates } : {}
++  for (const id of ids) {
++    taken[id] = next[id] ?? ''
++    delete next[id]
++  }
++  return { dates: next, undone: { day, dates: taken } }
++}
+diff --git a/src/lib/tickDates.test.js b/src/lib/tickDates.test.js
+new file mode 100644
+index 0000000..96cae42
+--- /dev/null
++++ b/src/lib/tickDates.test.js
+@@ -0,0 +1,46 @@
++import { describe, it, expect } from 'vitest'
++
++import { addTickDates, removeTickDates } from './tickDates'
++
++/*
++  These dates cannot be recovered once lost or got wrong, so what each tick and
++  untick does to them is pinned here. App.tickDates.test.js checks the same
++  through the checkboxes a learner taps.
++*/
++
++const MON = '2027-01-04'
++const THU = '2027-01-07'
++
++describe('dating a tick', () => {
++  it('dates the lessons just ticked, and leaves every other date alone', () => {
++    expect(addTickDates({ a: MON }, ['b', 'c'], THU)).toEqual({ a: MON, b: THU, c: THU })
++  })
++
++  it('takes an unticked lesson’s date away, and a tick on a later day dates it afresh', () => {
++    const { dates, undone } = removeTickDates({ a: MON, b: MON }, ['a'], MON)
++    expect(dates).toEqual({ b: MON })
++    expect(addTickDates(dates, ['a'], THU, undone)).toEqual({ a: THU, b: MON })
++  })
++
++  it('gives a tick put back the same day the date it had: a slip is not a new lesson', () => {
++    const { dates, undone } = removeTickDates({ a: MON }, ['a'], THU)
++    expect(addTickDates(dates, ['a'], THU, undone)).toEqual({ a: MON })
++  })
++
++  it('leaves a tick undated if it was undated before the slip', () => {
++    // Ticked before dates were saved, or by "Already started?".
++    const { dates, undone } = removeTickDates({}, ['a'], THU)
++    expect(addTickDates(dates, ['a'], THU, undone)).toEqual({})
++  })
++
++  it('remembers every slip of the day, not only the last', () => {
++    const first = removeTickDates({ a: MON, b: MON }, ['a'], THU)
++    const second = removeTickDates(first.dates, ['b'], THU, first.undone)
++    expect(addTickDates(second.dates, ['a', 'b'], THU, second.undone)).toEqual({ a: MON, b: MON })
++  })
++
++  it.each([null, undefined, 'x', 3, ['a']])('starts clean from a corrupt value: %j', (bad) => {
++    expect(addTickDates(bad, ['a'], MON)).toEqual({ a: MON })
++    expect(removeTickDates(bad, ['a'], MON).dates).toEqual({})
++  })
++})
+-- 
+2.43.0
+
