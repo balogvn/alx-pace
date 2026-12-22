@@ -1,0 +1,669 @@
+From 1dfd4e1e696885f56b70aade9f0a3d963d811cf6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 14:36:28 +0000
+Subject: [PATCH] Run the numbers job every three hours, so a late start
+ matters less
+
+GitHub starts scheduled runs late: from 13 October to 21 December this job,
+set for once a day, ran 8 hours late on a typical day and 24 at worst, and
+the Friday Slack digest waited for it.
+
+It is now set for every three hours, and whichever run comes first after a
+day ends does that day's work: it collects the numbers and, on a Friday,
+posts the week's digest. The other runs ask GoatCounter for nothing and
+commit nothing. A run by hand always collects.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
+---
+ .github/workflows/metrics.yml       |  30 ++++----
+ CLAUDE.md                           |  25 ++++---
+ README.md                           |  35 +++++----
+ scripts/metrics/collect.mjs         |  30 ++++++--
+ scripts/metrics/digest.mjs          |  14 ++--
+ scripts/metrics/io.mjs              |   9 +--
+ src/metrics/config.js               |  19 +++--
+ src/metrics/dashboard/Dashboard.jsx |   4 +-
+ src/metrics/goatcounter.js          |   2 +-
+ src/metrics/metrics.test.js         |  24 +++++--
+ src/metrics/model.js                |  20 ++++--
+ src/metrics/password.test.js        |  13 ++++
+ src/metrics/schedule.test.js        | 106 ++++++++++++++++++----------
+ 13 files changed, 218 insertions(+), 113 deletions(-)
+
+diff --git a/.github/workflows/metrics.yml b/.github/workflows/metrics.yml
+index 99b547c..edc293c 100644
+--- a/.github/workflows/metrics.yml
++++ b/.github/workflows/metrics.yml
+@@ -1,10 +1,10 @@
+ name: Learner metrics
+ 
+-# Reads the app's anonymous GoatCounter counts back through its API every
+-# morning, keeps them in metrics.json on the `metrics` branch (never `main`,
+-# which would redeploy the app and tag a rollback point daily), and posts
+-# the week's digest to Slack: just after midnight on Fridays, West Africa
+-# Time, or on the first run after it when that one failed or was skipped.
++# Reads the app's anonymous GoatCounter counts back through its API once each
++# day has ended, keeps them in metrics.json on the `metrics` branch (never
++# `main`, which would redeploy the app and tag a rollback point daily), and
++# posts the week's digest to Slack from the first run after midnight on
++# Friday, West Africa Time.
+ # The dashboard at https://alxprograms.github.io/alx-pace/metrics/ reads the
+ # same file.
+ #
+@@ -23,13 +23,12 @@ name: Learner metrics
+ 
+ on:
+   schedule:
+-    # 05:23 UTC = 06:23 West Africa Time (no DST): yesterday is complete by then.
+-    - cron: '23 5 * * *'
+-    # Thursdays 23:03 UTC = Fridays 00:03 West Africa Time: collects the
+-    # Thursday just ended there and posts the Friday-to-Thursday digest.
+-    # GitHub can start a scheduled run late, or skip it when busy; the next
+-    # morning's run then posts it.
+-    - cron: '3 23 * * 4'
++    # Every three hours, because GitHub starts scheduled runs late, or drops
++    # them when busy: from October to December 2026 this job, then daily, ran
++    # 8 hours late on a typical day and 24 at worst. Whichever run comes first
++    # after a day ends does that day's work; the others find none and stop.
++    # 23:23 UTC is 00:23 West Africa Time (no DST): the Friday digest's run.
++    - cron: '23 2,5,8,11,14,17,20,23 * * *'
+   workflow_dispatch:
+     inputs:
+       digest:
+@@ -75,6 +74,9 @@ jobs:
+         env:
+           GOATCOUNTER_API_KEY: ${{ secrets.GOATCOUNTER_API_KEY }}
+           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
++          # A scheduled run collects only when a day has ended since the last
++          # one that did. Run by hand, the job always collects.
++          SCHEDULED: ${{ github.event_name == 'schedule' }}
+         run: node scripts/metrics/collect.mjs --dir metrics-data
+ 
+       # Before the digest, so its "Open the dashboard" link finds the week it
+@@ -107,8 +109,8 @@ jobs:
+ 
+       # Every run: digest.mjs posts a week only once (it keeps the last week
+       # posted in digest.json), so a Friday run that failed or never came is
+-      # caught up by the next morning's. Never on numbers a failed collection
+-      # left half-done.
++      # caught up by the next one. Never on numbers a failed collection left
++      # half-done.
+       - name: Post the week's digest to Slack, once
+         if: steps.collect.outcome == 'success'
+         env:
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 77bded0..084538b 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -62,7 +62,7 @@ lose data.
+   anything under `bridge/`, republish that branch and trigger its Pages build,
+   or the old address keeps handing over stale payloads.
+ - The `metrics` branch of `origin` holds data, not code: `metrics.json`, written
+-  every morning (and just after midnight WAT on Fridays) by
++  once each day has ended by
+   `.github/workflows/metrics.yml`. It shares no history with
+   `main`; never merge it, rebase onto it or push to it by hand. Its commits
+   don't deploy (deploys run on `main` only), and the dashboard reads the file
+@@ -257,10 +257,10 @@ vendor script, DNT and GPC honoured, aggregate counts only.
+ ### The learner dashboard (`/metrics/`)
+ 
+ ```
+-GoatCounter API → scripts/metrics/collect.mjs (metrics.yml, daily 05:23 UTC,
+-                  and Thursdays 23:03 UTC = Fridays 00:03 WAT)
++GoatCounter API → scripts/metrics/collect.mjs (metrics.yml, every three hours;
++                  the first run after a day ends collects it)
+   → metrics.json on the `metrics` branch → metrics/index.html reads it
+-  Fridays 00:03 WAT: scripts/metrics/digest.mjs → Slack incoming webhook
++  First run of a Friday, WAT: scripts/metrics/digest.mjs → Slack incoming webhook
+ ```
+ 
+ - Its own Vite build (`vite.metrics.config.js`, run by `npm run build` after the
+@@ -284,8 +284,15 @@ GoatCounter API → scripts/metrics/collect.mjs (metrics.yml, daily 05:23 UTC,
+   by its first bytes, `{"locked":`, and drops the branch's older, unlocked
+   commits when it writes the first one. `password.test.js` runs the scripts as
+   the workflow does.
+-- The Slack digest posts each Friday-to-Thursday week once: from the run at
+-  00:03 WAT on the Friday (23:03 UTC on the Thursday), or the first run after;
++- GitHub starts scheduled runs hours late and drops some, so nothing in the job
++  may count on a run coming at its time. It is set for every three hours, and any
++  run can be the one that does the work: a scheduled run collects only if a day
++  has ended since the last collection (`collectDue`), or the file isn't locked as
++  it should be; a run by hand always collects. A new daily or weekly step follows
++  the same rule: record what it last did on the `metrics` branch, as
++  `digest.json` does, and do the work from whichever run comes first.
++- The Slack digest posts each Friday-to-Thursday week once: from the first run
++  on the Friday, West Africa Time (set for 00:23, 23:23 UTC on the Thursday);
+   the last week posted is in `digest.json` on the `metrics` branch. The
+   numbers are pushed before it posts, so its link opens a week already
+   published; keep that order.
+@@ -293,9 +300,9 @@ GoatCounter API → scripts/metrics/collect.mjs (metrics.yml, daily 05:23 UTC,
+   (`todayWAT`, `lastCompleteDay` in `model.js`; UTC+1, no DST), never UTC's:
+   by UTC the Friday run is still on Thursday, and would post the week
+   before and hide that Thursday on the dashboard. GoatCounter's Thursday runs
+-  to 01:00 WAT, so the digest's Thursday is an hour short of the dashboard's
+-  once the next morning's run adds it. `schedule.test.js` holds the cron and
+-  the script's day together.
++  to 01:00 WAT, so a digest posted before then has a Thursday an hour short of
++  the dashboard's once the next collection adds it. `schedule.test.js` holds the
++  cron and the scripts' day together, running them through a Friday night.
+ - `goatcounter.js` asks for `end` as the last second of the last day, never a
+   bare date: GoatCounter reads a date as that day's midnight and keeps the
+   hours up to it, so the day the job runs came back with one hour, and the
+diff --git a/README.md b/README.md
+index cdcb112..f6cb728 100644
+--- a/README.md
++++ b/README.md
+@@ -156,7 +156,7 @@ public, like the repo, unless the owner gives them a password (below).
+ **How it stays current, with nobody updating it:**
+ 
+ ```
+-GoatCounter ──API──▶ .github/workflows/metrics.yml (daily 05:23 UTC, and Fridays 00:03 WAT)
++GoatCounter ──API──▶ .github/workflows/metrics.yml (every three hours)
+                        ├─ scripts/metrics/collect.mjs → metrics.json on the `metrics` branch
+                        └─ scripts/metrics/digest.mjs → Slack, once a week (digest.json)
+ metrics.json ──raw.githubusercontent.com──▶ /metrics/ (the dashboard page)
+@@ -167,19 +167,26 @@ The numbers live on their own `metrics` branch, never `main`: a commit to
+ the real ones. The dashboard reads the file straight from GitHub, so new
+ numbers show without a deploy.
+ 
+-The digest covers Friday to Thursday and goes out just after midnight on the
+-Friday, West Africa Time (00:03 WAT, which is 23:03 UTC on the Thursday),
+-after that run's numbers are pushed, so its *Open the dashboard* link finds
+-its week. It leads with every visit since counting began on 20 July, up to
+-the day before it posts (GoatCounter's running total), then the week's own
+-visits. The link is a plain link, not a button: Slack sends a button's click
+-to the app, and a webhook has nothing to answer it with. GitHub can start a
+-scheduled run late, or skip it when busy; then the next morning's run posts
+-it instead: the last week posted is kept in `digest.json` beside the numbers.
+-
+-GoatCounter's days are UTC's, so its Thursday runs on to 01:00 WAT. The
+-digest counts the week to midnight WAT; the hour after comes in with the
+-next morning's numbers, so the dashboard's Thursday can end up a few visits
++**GitHub starts scheduled runs late**, or drops them when it is busy. While
++this job was set for once a day, it ran 8 hours late on a typical day between
++13 October and 21 December 2026, and 24 at worst. So it is set for every three
++hours, and any run can do a day's work: the first one after a day ends collects
++it, and the others find nothing to do and stop. *Run workflow* always collects.
++A run that fails is tried again three hours later, so something that needs
++fixing, such as an expired key, turns every run red until it is fixed.
++
++The digest covers Friday to Thursday and goes out on the Friday, from the first
++run after midnight, West Africa Time (the one set for 00:23 WAT, which is 23:23
++UTC on the Thursday), after that run's numbers are pushed, so its *Open the
++dashboard* link finds its week. It leads with every visit since counting began
++on 20 July, up to the day before it posts (GoatCounter's running total), then
++the week's own visits. The link is a plain link, not a button: Slack sends a
++button's click to the app, and a webhook has nothing to answer it with. The last
++week posted is kept in `digest.json` beside the numbers, so each goes out once.
++
++GoatCounter's days are UTC's, so its Thursday runs on to 01:00 WAT. A digest
++posted before then counts the week to midnight WAT; the hour after comes in with
++the next numbers collected, so the dashboard's Thursday can end up a few visits
+ above the digest's.
+ 
+ The dashboard is its own build (`vite.metrics.config.js`), run by `npm run
+diff --git a/scripts/metrics/collect.mjs b/scripts/metrics/collect.mjs
+index 7d0947c..20f0ad1 100644
+--- a/scripts/metrics/collect.mjs
++++ b/scripts/metrics/collect.mjs
+@@ -3,14 +3,22 @@
+  * Collects learner-usage counts from GoatCounter into metrics.json.
+  *
+  *   GOATCOUNTER_API_KEY=… node scripts/metrics/collect.mjs --dir metrics-data
++ *   … --scheduled                  # as a scheduled run: only if there is something to collect
++ *   … --now 2026-10-15T23:23:00Z   # as if run then
+  *
+  * Reads <dir>/metrics.json if there is one, fetches the last REFETCH_DAYS days
+  * again (or everything since COLLECT_FROM on the first run), lays them over
+- * what is stored and writes the file back. Run daily by
++ * what is stored and writes the file back. Run every three hours by
+  * .github/workflows/metrics.yml, which commits the file to the `metrics` branch.
+  *
++ * A scheduled run (SCHEDULED=true from the workflow) stops there unless a day
++ * has ended since the file was written (model.collectDue), or the file isn't
++ * locked as it should be now. So the first one after a day ends collects it,
++ * however late GitHub starts it, and the others ask GoatCounter for nothing and
++ * commit nothing.
++ *
+  * With no API key it says so and exits 0: until the owner adds the secret, the
+- * scheduled job is a no-op rather than a red run every morning.
++ * scheduled job is a no-op rather than a red run every time.
+  *
+  * With DASHBOARD_PASSWORD set, the file is locked with it (io.mjs), and the
+  * first run after a change of password collects every day again: the numbers
+@@ -19,12 +27,16 @@
+ import { mkdir } from 'node:fs/promises'
+ import { join } from 'node:path'
+ import { COLLECT_FROM, GOATCOUNTER_SITE, METRICS_FILE, REFETCH_DAYS } from '../../src/metrics/config.js'
+-import { addDays, buildFile, hitsToDays, mergeDays, readDay, readFile as readStored, todayUTC } from '../../src/metrics/model.js'
++import { addDays, buildFile, collectDue, hitsToDays, mergeDays, readDay, readFile as readStored, todayUTC } from '../../src/metrics/model.js'
+ import { fetchDailyHits } from '../../src/metrics/goatcounter.js'
+ import { dashboardPassword, readMetrics, writeMetrics } from './io.mjs'
+ 
+ const args = process.argv.slice(2)
+-const dir = args.includes('--dir') ? args[args.indexOf('--dir') + 1] : 'metrics-data'
++const opt = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
++const dir = opt('--dir', 'metrics-data')
++// --now: as if run at that moment (an ISO time), for checking the schedule.
++const now = new Date(opt('--now', Date.now()))
++const scheduled = args.includes('--scheduled') || process.env.SCHEDULED === 'true'
+ const token = process.env.GOATCOUNTER_API_KEY
+ const site = process.env.GOATCOUNTER_SITE || GOATCOUNTER_SITE
+ 
+@@ -34,11 +46,15 @@ if (!token) {
+ }
+ 
+ const path = join(dir, METRICS_FILE)
+-const to = todayUTC()
+-const { file: saved, lock, opened } = await readMetrics(path, dashboardPassword())
++const to = todayUTC(now)
++const { file: saved, lock, opened, locked } = await readMetrics(path, dashboardPassword())
+ if (!opened) console.log('The stored numbers are locked with another password: collecting every day again.')
+ // Days after today are dropped on reading: one would stop every later fetch.
+ const stored = readStored(saved, { until: to })
++if (scheduled && stored && locked === Boolean(lock) && !collectDue(stored.updatedAt, now)) {
++  console.log(`Nothing to collect: no day has ended since the last collection, at ${stored.updatedAt}.`)
++  process.exit(0)
++}
+ const from = stored?.lastDay
+   ? [addDays(stored.lastDay, -REFETCH_DAYS), COLLECT_FROM].sort().at(-1)
+   : COLLECT_FROM
+@@ -46,7 +62,7 @@ const from = stored?.lastDay
+ console.log(`Fetching ${site} from ${from} to ${to}${stored ? ` (stored up to ${stored.lastDay})` : ' (nothing stored yet)'}`)
+ const hits = await fetchDailyHits({ site, token, from, to })
+ const days = mergeDays(stored?.days, hitsToDays(hits, from, to))
+-const file = buildFile(days, { site, updatedAt: new Date().toISOString() })
++const file = buildFile(days, { site, updatedAt: now.toISOString() })
+ 
+ await mkdir(dir, { recursive: true })
+ await writeMetrics(path, file, lock)
+diff --git a/scripts/metrics/digest.mjs b/scripts/metrics/digest.mjs
+index e834020..e367c61 100644
+--- a/scripts/metrics/digest.mjs
++++ b/scripts/metrics/digest.mjs
+@@ -6,15 +6,15 @@
+  *   SLACK_WEBHOOK_URL=… node scripts/metrics/digest.mjs --dir metrics-data
+  *   node scripts/metrics/digest.mjs --dir metrics-data --dry-run   # print, don't post
+  *   … --today 2026-10-16                                           # as if run that day
+- *   … --now 2026-10-15T23:03:00Z                                   # as if run then
++ *   … --now 2026-10-15T23:23:00Z                                   # as if run then
+  *   … --force                                                      # post even if posted
+  *
+- * Its day is West Africa's (model.todayWAT), so the run at 00:03 there on a
+- * Friday (23:03 UTC on the Thursday) posts the week that has just ended. Run
+- * again every morning after the collector, it posts each week once: on the
+- * Friday, or on the first run after it when that one failed, was skipped or
+- * ran late. The last week posted is kept in <dir>/digest.json, which the
+- * workflow commits beside the numbers.
++ * Its day is West Africa's (model.todayWAT), so the run at 00:23 there on a
++ * Friday (23:23 UTC on the Thursday) posts the week that has just ended. Run
++ * every three hours after the collector, it posts each week once: from the
++ * first run on the Friday, or the next one when that failed. The last week
++ * posted is kept in <dir>/digest.json, which the workflow commits beside the
++ * numbers.
+  *
+  * With no webhook, or no data collected yet, it says so and exits 0.
+  *
+diff --git a/scripts/metrics/io.mjs b/scripts/metrics/io.mjs
+index 5818f01..ac1724c 100644
+--- a/scripts/metrics/io.mjs
++++ b/scripts/metrics/io.mjs
+@@ -38,21 +38,22 @@ export async function newLock(password) {
+ 
+ /**
+  * What is stored at `path`, and the `lock` to write it back with (null for a
+- * public file). `opened` is false when it is locked with another password.
++ * public file). `locked` is whether it is locked now, and `opened` is false when
++ * that is with another password.
+  *
+  * A locked file with no password to open it is an error, never a fresh start:
+  * a secret deleted by mistake must not put the numbers back in public.
+  */
+ export async function readMetrics(path, password) {
+   const file = await readFile(path, 'utf8').then(JSON.parse).catch(() => null)
+-  if (!isLocked(file)) return { file, lock: await newLock(password), opened: true }
++  if (!isLocked(file)) return { file, lock: await newLock(password), opened: true, locked: false }
+   if (!password) throw new Error('metrics.json is locked, and DASHBOARD_PASSWORD is not set to open it. Nothing was changed.')
+   const { salt, iterations } = file
+   const key = await keyFor(password, file)
+   const text = await unlock(file, key)
+   return text
+-    ? { file: JSON.parse(text), lock: { salt, iterations, key }, opened: true }
+-    : { file: null, lock: await newLock(password), opened: false }
++    ? { file: JSON.parse(text), lock: { salt, iterations, key }, opened: true, locked: true }
++    : { file: null, lock: await newLock(password), opened: false, locked: true }
+ }
+ 
+ /** A file's text as it is stored: locked, or one day per line without a lock. */
+diff --git a/src/metrics/config.js b/src/metrics/config.js
+index 723856a..7d492bc 100644
+--- a/src/metrics/config.js
++++ b/src/metrics/config.js
+@@ -1,15 +1,14 @@
+ /**
+  * Where the learner-usage numbers come from and where they are kept.
+  *
+- * The app sends anonymous GoatCounter events (src/lib/analytics.js). Every
+- * morning, and just after midnight West Africa Time on Fridays,
+- * .github/workflows/metrics.yml reads them back through GoatCounter's API
+- * (scripts/metrics/collect.mjs) and commits one JSON file to the `metrics`
+- * branch, never to `main`: a daily commit there would redeploy the app and tag
+- * a rollback point every morning. The dashboard (metrics/index.html, deployed
+- * with the app) fetches that file when it opens, and just after midnight on
+- * Fridays, West Africa Time, the same job posts a digest of the week to Slack
+- * (scripts/metrics/digest.mjs).
++ * The app sends anonymous GoatCounter events (src/lib/analytics.js). Once each
++ * day has ended, .github/workflows/metrics.yml reads them back through
++ * GoatCounter's API (scripts/metrics/collect.mjs) and commits one JSON file to
++ * the `metrics` branch, never to `main`: a daily commit there would redeploy
++ * the app and tag a rollback point every morning. The dashboard
++ * (metrics/index.html, deployed with the app) fetches that file when it opens,
++ * and from its first run on a Friday, West Africa Time, the same job posts a
++ * digest of the week to Slack (scripts/metrics/digest.mjs).
+  *
+  * Imported by those Node scripts as well as by the dashboard, so every import
+  * here and in its siblings names its file extension: plain Node cannot resolve
+@@ -34,7 +33,7 @@ export const DATA_URL = `https://raw.githubusercontent.com/${METRICS_REPO}/${MET
+ export const COLLECT_FROM = '2026-07-20'
+ 
+ /**
+- * How many days back each daily run fetches again. GoatCounter's day follows
++ * How many days back each collection fetches again. GoatCounter's day follows
+  * the site's time zone, and a fetch that starts at UTC midnight can catch the
+  * first of those days part-way, so that day is never trusted over what is
+  * stored. The overlap also heals a missed run or a late beacon.
+diff --git a/src/metrics/dashboard/Dashboard.jsx b/src/metrics/dashboard/Dashboard.jsx
+index 2e9aa54..94daf91 100644
+--- a/src/metrics/dashboard/Dashboard.jsx
++++ b/src/metrics/dashboard/Dashboard.jsx
+@@ -544,8 +544,8 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+   const updated = file.updatedAt
+     ? new Date(file.updatedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lagos' })
+     : null
+-  // Collected before GoatCounter's (UTC) day ended: the Friday run, at 00:03
+-  // West Africa Time, counts Thursday to then, and the morning adds the rest.
++  // Collected before GoatCounter's (UTC) day ended: a run just after midnight,
++  // West Africa Time, counts the day to then, and the next to collect adds the rest.
+   const lastCutShort = to === bounds.last && updated && file.updatedAt < `${addDays(to, 1)}T00:00:00Z`
+ 
+   return (
+diff --git a/src/metrics/goatcounter.js b/src/metrics/goatcounter.js
+index 8474de6..2ad7a81 100644
+--- a/src/metrics/goatcounter.js
++++ b/src/metrics/goatcounter.js
+@@ -28,7 +28,7 @@ export class GoatCounterError extends Error {}
+  * as the raw `hits` array of all pages. `to` is asked for to its last second:
+  * GoatCounter reads a bare date as that day's midnight and keeps the hours up
+  * to it, so `end=<today>` returned only today's first UTC hour, and the
+- * Friday digest's run (23:03 UTC) would have counted one hour of the Thursday
++ * Friday digest's run (23:23 UTC) would have counted one hour of the Thursday
+  * it reports. With no `end` GoatCounter's own default is the end of today.
+  */
+ export async function fetchDailyHits({ site, token, from, to, fetchImpl = fetch, sleep = realSleep }) {
+diff --git a/src/metrics/metrics.test.js b/src/metrics/metrics.test.js
+index b4b7201..cf2d5c8 100644
+--- a/src/metrics/metrics.test.js
++++ b/src/metrics/metrics.test.js
+@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
+ import {
+   addDays,
+   buildFile,
++  collectDue,
+   dayRange,
+   digestDue,
+   hitsToDays,
+@@ -69,14 +70,27 @@ describe('dates', () => {
+     const file = (updatedAt, lastDay) => ({ updatedAt, lastDay })
+     // The morning's file holds today so far: yesterday is the last complete day.
+     expect(lastCompleteDay(file('2026-10-16T05:23:00Z', '2026-10-16'))).toBe('2026-10-15')
+-    // The Friday digest's run, 00:03 there: the Thursday it links to is complete.
+-    expect(lastCompleteDay(file('2026-10-15T23:03:00Z', '2026-10-15'))).toBe('2026-10-15')
++    // The Friday digest's run, 00:23 there: the Thursday it links to is complete.
++    expect(lastCompleteDay(file('2026-10-15T23:23:00Z', '2026-10-15'))).toBe('2026-10-15')
+     // Run by hand before midnight there: Thursday isn't over yet.
+     expect(lastCompleteDay(file('2026-10-15T22:59:00Z', '2026-10-15'))).toBe('2026-10-14')
+     // Collecting stopped: the last day stored.
+     expect(lastCompleteDay(file('2026-10-16T05:23:00Z', '2026-10-12'))).toBe('2026-10-12')
+     expect(lastCompleteDay(file(null, '2026-10-12'))).toBe('2026-10-12')
+   })
++
++  it('has numbers to collect once a day has ended, in West Africa or for GoatCounter an hour later', () => {
++    const due = (updatedAt, now) => collectDue(updatedAt, new Date(now))
++    expect(due('2026-10-15T05:23:00Z', '2026-10-15T20:23:00Z')).toBe(false)
++    expect(due('2026-10-15T05:23:00Z', '2026-10-15T22:59:59Z')).toBe(false)
++    expect(due('2026-10-15T05:23:00Z', '2026-10-15T23:00:00Z')).toBe(true)
++    expect(due('2026-10-15T23:23:00Z', '2026-10-15T23:59:59Z')).toBe(false)
++    expect(due('2026-10-15T23:23:00Z', '2026-10-16T00:00:00Z')).toBe(true)
++    expect(due('2026-10-16T02:23:00Z', '2026-10-16T05:23:00Z')).toBe(false)
++    // No run for a day or more, or nothing stored yet.
++    expect(due('2026-10-14T05:23:00Z', '2026-10-16T05:23:00Z')).toBe(true)
++    expect(due(null, '2026-10-16T05:23:00Z')).toBe(true)
++  })
+ })
+ 
+ describe('from GoatCounter to stored days', () => {
+@@ -341,8 +355,8 @@ describe('the Friday digest', () => {
+     expect(weeklyDigest(days, '2026-10-22').to).toBe('2026-10-15')
+   })
+ 
+-  it('posts the week just ended from the run at midnight in West Africa, 23:03 UTC on the Thursday', () => {
+-    const friday = weeklyDigest(days, todayWAT(new Date('2026-10-15T23:03:00Z')))
++  it('posts the week just ended from the run after midnight in West Africa, 23:23 UTC on the Thursday', () => {
++    const friday = weeklyDigest(days, todayWAT(new Date('2026-10-15T23:23:00Z')))
+     expect([friday.from, friday.to, friday.asOf]).toEqual(['2026-10-09', '2026-10-15', '2026-10-15'])
+     // Before midnight there it is still Thursday, and that week isn't over.
+     expect(weeklyDigest(days, todayWAT(new Date('2026-10-15T22:59:00Z'))).from).toBe('2026-10-02')
+@@ -354,7 +368,7 @@ describe('the Friday digest', () => {
+     const friday = weeklyDigest(days, '2026-10-16')
+     expect(digestDue(null, friday)).toBe(true)
+     expect(digestDue('2026-10-02', friday)).toBe(true)
+-    // The midnight run failed or never came: the morning's, or Saturday's, still owes the same week.
++    // The first run failed or never came: the next, or Saturday's, still owes the same week.
+     expect(digestDue('2026-10-02', weeklyDigest(days, '2026-10-17'))).toBe(true)
+     expect(digestDue('2026-10-09', weeklyDigest(days, '2026-10-16'))).toBe(false)
+     expect(digestDue('2026-10-09', weeklyDigest(days, '2026-10-17'))).toBe(false)
+diff --git a/src/metrics/model.js b/src/metrics/model.js
+index 56245e5..a54bf44 100644
+--- a/src/metrics/model.js
++++ b/src/metrics/model.js
+@@ -157,16 +157,28 @@ export function readFile(file, { until } = {}) {
+ /**
+  * The last day of a stored file whose counts are complete: at the latest,
+  * the day before the file was written, by West Africa's clock (todayWAT).
+- * Each morning's file also holds today so far, which would read as a drop.
+- * The Friday digest's run, just after midnight there (23:03 UTC), counts the
+- * Thursday it reports to its end in West Africa; GoatCounter's Thursday runs
+- * an hour on, and the next morning's run adds that hour.
++ * Each file also holds today so far, which would read as a drop. A run just
++ * after midnight there (23:23 UTC), such as the Friday digest's, counts the
++ * day before to its end in West Africa; GoatCounter's day runs an hour on, and
++ * the next run to collect adds that hour.
+  */
+ export function lastCompleteDay(file) {
+   const written = file.updatedAt ? todayWAT(new Date(file.updatedAt)) : null
+   return written && file.lastDay >= written ? addDays(written, -1) : file.lastDay
+ }
+ 
++/**
++ * Whether there are numbers to collect: a day has ended since the file was
++ * written, on either clock. West Africa's day ends at 23:00 UTC, which is when
++ * the digest and lastCompleteDay above move on; GoatCounter's an hour later.
++ * So a day is collected once or twice, however often the job runs.
++ */
++export function collectDue(updatedAt, now = new Date()) {
++  if (!updatedAt) return true
++  const written = new Date(updatedAt)
++  return todayWAT(written) !== todayWAT(now) || todayUTC(written) !== todayUTC(now)
++}
++
+ /* ---------- stored days → what the dashboard and digest say ---------- */
+ 
+ /**
+diff --git a/src/metrics/password.test.js b/src/metrics/password.test.js
+index 214d8e5..f4fa090 100644
+--- a/src/metrics/password.test.js
++++ b/src/metrics/password.test.js
+@@ -91,6 +91,19 @@ describe('the nightly job, given a password', () => {
+     expect(JSON.parse(await unlock(second, key)).firstDay).toBe(STORED.firstDay)
+   })
+ 
++  it('locks them from the next scheduled run, whatever the hour, and leaves them be until a day ends', async () => {
++    // Collected in public a minute before the password was added: no day has ended since.
++    const day = todayUTC()
++    const at = (time) => ['--scheduled', '--now', `${day}T${time}Z`]
++    await run('collect', undefined, ...at('09:00:00'))
++    const { log } = await run('collect', PASSWORD, ...at('09:01:00'))
++    expect(log).toContain('Locked with the password.')
++    const before = await stored()
++    expect(isLocked(JSON.parse(before))).toBe(true)
++    expect((await run('collect', PASSWORD, ...at('12:00:00'))).log).toContain('Nothing to collect')
++    expect(await stored()).toBe(before)
++  })
++
+   it('collects every day again under a changed password, and the old one stops working', async () => {
+     await run('collect', PASSWORD)
+     const { code, log } = await run('collect', 'another four word password')
+diff --git a/src/metrics/schedule.test.js b/src/metrics/schedule.test.js
+index 6d42b73..e6967dd 100644
+--- a/src/metrics/schedule.test.js
++++ b/src/metrics/schedule.test.js
+@@ -1,4 +1,4 @@
+-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
++import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+ import { execFile } from 'node:child_process'
+ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+ import { readFileSync } from 'node:fs'
+@@ -6,60 +6,94 @@ import { tmpdir } from 'node:os'
+ import { join } from 'node:path'
+ import { fileURLToPath } from 'node:url'
+ import { promisify } from 'node:util'
++import { stringifyFile } from '../../scripts/metrics/io.mjs'
+ import { buildFile, dayRange, todayWAT } from './model.js'
+ 
+ /*
+-  The Friday digest's schedule, end to end: the workflow's weekly cron, read
+-  from metrics.yml, fires at a moment whose West Africa day is a Friday, and
+-  digest.mjs run at that moment posts the Friday-to-Thursday week just ended.
+-  The model's tests cover the dates; this holds the wiring between the cron
+-  and the script's own day (todayWAT, not UTC's, which would post the week
+-  before at 23:03 UTC).
++  The numbers job's schedule, end to end. GitHub starts scheduled runs hours
++  late, and drops some, so nothing may count on a run coming at its time. The
++  runs, read from metrics.yml, are close together, and whichever comes first
++  after a day ends collects it and, on a Friday, posts the week just ended,
++  once. The model's tests cover the dates; this holds the wiring between the
++  crons and the scripts' own day (todayWAT, not UTC's, which would post the
++  week before at 23:23 UTC).
+ */
+ 
+ const ROOT = fileURLToPath(new URL('../..', import.meta.url))
+ const WORKFLOW = readFileSync(join(ROOT, '.github/workflows/metrics.yml'), 'utf8')
+ const CRONS = [...WORKFLOW.matchAll(/cron:\s*'([^']+)'/g)].map((m) => m[1].split(/\s+/))
+-const WEEKDAY = new Date(Date.UTC(2026, 9, 12)).getUTCDay() // Monday 12 Oct 2026
++const HOUR = 3_600_000
++const two = (n) => n.padStart(2, '0')
+ 
+-/** When a cron that names a weekday fires in the week of Monday 12 Oct 2026. */
+-function weeklyFire([minute, hour, , , weekday]) {
+-  const day = dayRange('2026-10-12', '2026-10-18').find((_, i) => (WEEKDAY + i) % 7 === Number(weekday))
+-  return `${day}T${hour.padStart(2, '0')}:${minute.padStart(2, '0')}:00Z`
+-}
++/** Every time the job is set to run in the week of Monday 12 Oct 2026, in order. */
++const SET_FOR = CRONS.flatMap(([minute, hours, , , weekday]) =>
++  dayRange('2026-10-12', '2026-10-18')
++    .filter((day) => weekday === '*' || new Date(`${day}T00:00:00Z`).getUTCDay() === Number(weekday))
++    .flatMap((day) => hours.split(',').map((hour) => Date.parse(`${day}T${two(hour)}:${two(minute)}:00Z`))),
++).sort((a, b) => a - b)
+ 
+-describe('the Friday digest’s schedule', () => {
++/** GoatCounter, with 7 visits a day on each path, and Slack, each saying so when asked. */
++const NETWORK = `data:text/javascript,${encodeURIComponent(`globalThis.fetch = async (url) => {
++  if (String(url).includes('slack')) return console.log('[Slack]'), new Response('ok')
++  console.log('[GoatCounter]')
++  const { searchParams: q } = new URL(url)
++  const stats = []
++  for (let t = Date.parse(q.get('start').slice(0, 10)); t <= Date.parse(q.get('end').slice(0, 10)); t += 864e5) stats.push({ day: new Date(t).toISOString().slice(0, 10), daily: 7 })
++  return new Response(JSON.stringify({ more: false, hits: [{ path: '/', event: false, path_id: 1, stats }, { path: 'week-4-on-track', event: true, path_id: 2, stats }] }))
++}`)}`
++
++describe('the numbers job’s schedule', () => {
+   const run = promisify(execFile)
+   let dir
+ 
+-  beforeAll(async () => {
+-    dir = await mkdtemp(join(tmpdir(), 'alx-digest-'))
+-    const days = Object.fromEntries(dayRange('2026-10-02', '2026-10-16').map((d) => [d, { '/': 3, 'week-4-on-track': 1 }]))
+-    await writeFile(join(dir, 'metrics.json'), JSON.stringify(buildFile(days, { site: 'alxpace', updatedAt: '2026-10-15T23:03:00Z' })))
++  // Thursday 15 Oct: collected that morning, with the week before already in Slack.
++  beforeEach(async () => {
++    dir = await mkdtemp(join(tmpdir(), 'alx-schedule-'))
++    const days = Object.fromEntries(dayRange('2026-10-02', '2026-10-15').map((d) => [d, { '/': 3, 'week-4-on-track': 1 }]))
++    await writeFile(join(dir, 'metrics.json'), stringifyFile(buildFile(days, { site: 'alxpace', updatedAt: '2026-10-15T05:23:00Z' })))
++    await writeFile(join(dir, 'digest.json'), JSON.stringify({ lastWeek: '2026-10-02' }))
+   })
++  afterEach(() => rm(dir, { recursive: true, force: true }))
++
++  /** Runs the job's two scripts at `now`, as the workflow does; what it asked, in order. */
++  const job = async (now, { byHand = false } = {}) => {
++    const env = { PATH: process.env.PATH, GOATCOUNTER_API_KEY: 'key', SLACK_WEBHOOK_URL: 'https://hooks.slack.com/x', SCHEDULED: String(!byHand) }
++    let log = ''
++    for (const script of ['collect', 'digest']) {
++      const { stdout } = await run(process.execPath, ['--import', NETWORK, `scripts/metrics/${script}.mjs`, '--dir', dir, '--now', now], { cwd: ROOT, env })
++      log += stdout
++    }
++    return { asked: log.match(/(?<=\[)(Slack|GoatCounter)(?=\])/g) ?? [], log }
++  }
+ 
+-  afterAll(async () => {
+-    if (dir) await rm(dir, { recursive: true, force: true })
++  it('is set to run at least every three hours, and just after midnight on a Friday in West Africa', () => {
++    SET_FOR.slice(1).forEach((t, i) => expect(t - SET_FOR[i]).toBeLessThanOrEqual(3 * HOUR))
++    const friday = SET_FOR.find((t) => todayWAT(new Date(t)) === '2026-10-16')
++    expect(friday - Date.parse('2026-10-16T00:00:00+01:00')).toBeLessThan(HOUR)
+   })
+ 
+-  const digestAt = async (now) => {
+-    const { stdout } = await run(process.execPath, ['scripts/metrics/digest.mjs', '--dir', dir, '--dry-run', '--now', now], { cwd: ROOT })
+-    return JSON.parse(stdout).text
+-  }
++  it('tells the collector which runs are scheduled: those are the ones that may stop early', () => {
++    expect(WORKFLOW).toMatch(/^ +SCHEDULED: \$\{\{ github\.event_name == 'schedule' \}\}$/m)
++  })
++
++  it('posts the week from the first run on the Friday, and does each day’s work once', async () => {
++    expect((await job('2026-10-15T20:23:00Z')).asked).toEqual([])
++    const friday = await job('2026-10-15T23:23:00Z')
++    expect(friday.asked).toEqual(['GoatCounter', 'Slack'])
++    expect(friday.log).toContain('week of 9 Oct – 15 Oct 2026:')
++    // GoatCounter's Thursday ends an hour later: one more collection, for that hour.
++    expect((await job('2026-10-16T02:23:00Z')).asked).toEqual(['GoatCounter'])
++    expect((await job('2026-10-16T05:23:00Z')).asked).toEqual([])
++  })
+ 
+-  it('has one weekly run, just after midnight on a Friday in West Africa', () => {
+-    const weekly = CRONS.filter((c) => c[4] !== '*')
+-    expect(weekly).toHaveLength(1)
+-    const fire = weeklyFire(weekly[0])
+-    expect(new Date(`${todayWAT(new Date(fire))}T00:00:00Z`).getUTCDay()).toBe(5)
+-    // Within the first hour of that Friday there.
+-    expect(new Date(fire).getTime() - Date.parse(`${todayWAT(new Date(fire))}T00:00:00+01:00`)).toBeLessThan(3_600_000)
++  it('does all of it in one run when GitHub starts none until the morning', async () => {
++    const late = await job('2026-10-16T09:10:00Z')
++    expect(late.asked).toEqual(['GoatCounter', 'Slack'])
++    expect(late.log).toContain('week of 9 Oct – 15 Oct 2026:')
++    expect((await job('2026-10-16T09:40:00Z')).asked).toEqual([])
+   })
+ 
+-  it('posts the week just ended from that run, and the same week from the morning run after it', async () => {
+-    const fire = weeklyFire(CRONS.find((c) => c[4] !== '*'))
+-    expect(await digestAt(fire)).toMatch(/^ALX Pace · Data Analytics · week of 9 Oct – 15 Oct 2026:/)
+-    const [minute, hour] = CRONS.find((c) => c[4] === '*')
+-    expect(await digestAt(`2026-10-16T${hour.padStart(2, '0')}:${minute.padStart(2, '0')}:00Z`)).toMatch(/week of 9 Oct – 15 Oct 2026:/)
++  it('collects whenever it is run by hand', async () => {
++    expect((await job('2026-10-15T20:23:00Z', { byHand: true })).asked).toEqual(['GoatCounter'])
+   })
+ })
+-- 
+2.43.0
+
