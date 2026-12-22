@@ -2,6 +2,8 @@
 
 Two changes, one commit each, so either can be reverted without the other.
 
+![Clean Sheet's place at the foot of the status card, then a found mistake explained in English, French and Arabic](https://raw.githubusercontent.com/balogvn/alx-pace/9950878ba0438abb97f6ad860f0473e9eeca22ce/handover/clean-sheet/clean-sheet.png)
+
 ## Clean Sheet
 
 Where the quote of the day was, the status card now opens a daily puzzle: a small table with three mistakes in it, the same for everyone that day. Tap a cell and flag it. Each mistake found says why it is wrong and which formula would catch it in a real spreadsheet. Three misses end it.
