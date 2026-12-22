@@ -18,7 +18,7 @@ The dashboard reads `metrics.json` from the public `metrics` branch, so a passwo
 
 ## Switching it on, after merging
 
-1. Choose a password of at least 12 characters. Four unrelated words work well.
+1. Choose a password of at least 12 characters, and keep it in a password manager. Four unrelated words work well.
 2. *Settings → Secrets and variables → Actions → New repository secret*, named `DASHBOARD_PASSWORD`.
 3. *Actions → Learner metrics → Run workflow*.
 
@@ -28,7 +28,7 @@ The dashboard reads `metrics.json` from the public `metrics` branch, so a passwo
 - **Some traces stay for a while.** GitHub may still show an old commit to someone who has its address, and the logs of earlier runs keep their headline figures for up to 90 days unless they are deleted.
 - **The locked file can still be downloaded**, so it is only as safe as the password is hard to guess.
 - **Deleting the secret by mistake never makes the numbers public.** The run turns red and publishes nothing, the Slack report included, until it is put back.
-- **A forgotten password loses nothing.** Set a new one and run the workflow: the numbers are collected again from GoatCounter. The README has the steps for this and for taking the password off.
+- **A forgotten password can't be looked up, only replaced.** Set a new one and run the workflow: the numbers are collected again from GoatCounter. It still has them all unless *Data retention in days*, in its settings, has been changed from 0. The README has the steps for this and for taking the password off.
 
 ## Other branches
 
