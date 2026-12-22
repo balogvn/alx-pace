@@ -1,0 +1,568 @@
+From c8e14ca0bfa58de2eff3897c2010caf7b4a2eaad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 16:47:57 +0000
+Subject: [PATCH] Small animations for a tick, a finished week and a finished
+ module (preview)
+
+Not approved for Pace yet: this is the code behind the preview page.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
+---
+ src/components/CurrentFocusCard.jsx     |   9 +-
+ src/components/LessonRow.jsx            |   6 +-
+ src/components/Medal.jsx                |  87 +++++++++++
+ src/components/MilestoneCelebration.jsx |  16 +-
+ src/components/WeekAccordion.jsx        |  41 +++--
+ src/hooks/useDialog.js                  |   3 +-
+ src/hooks/useTurnedOn.js                |  14 ++
+ src/index.css                           | 195 ++++++++++++++++++++++++
+ 8 files changed, 347 insertions(+), 24 deletions(-)
+ create mode 100644 src/components/Medal.jsx
+ create mode 100644 src/hooks/useTurnedOn.js
+
+diff --git a/src/components/CurrentFocusCard.jsx b/src/components/CurrentFocusCard.jsx
+index 5bab8a4..df09016 100644
+--- a/src/components/CurrentFocusCard.jsx
++++ b/src/components/CurrentFocusCard.jsx
+@@ -10,6 +10,7 @@ import {
+ } from 'lucide-react'
+ import LessonRow from './LessonRow'
+ import SteadyText, { widestCounts } from './SteadyText'
++import { useTurnedOn } from '../hooks/useTurnedOn'
+ import { useLang } from '../i18n/LanguageContext'
+ import { useKeptInPlace, withKept } from '../hooks/useKeptInPlace'
+ import { nextCheckpoint } from '../lib/schedule'
+@@ -275,6 +276,8 @@ function WeekList({ lessons, completedSet, onToggle, unit, noted, overdue }) {
+   const openFolded = folded.filter((l) => !completedSet.has(l.id)).length
+   const shown = showDone ? lessons : lessons.filter((l) => !folded.includes(l))
+   const allDone = lessons.every((l) => completedSet.has(l.id))
++  // The last tick of the week bounces the note's own tick, as the roadmap does the week's number.
++  const justDone = useTurnedOn(noted && allDone && !overdue)
+ 
+   /*
+     The toggle sits above the rows it shows, so it stays while they are open.
+@@ -333,7 +336,7 @@ function WeekList({ lessons, completedSet, onToggle, unit, noted, overdue }) {
+       <div role="status" aria-live="polite" className={noted ? 'mt-2' : ''}>
+         {noted &&
+           (allDone && !overdue ? (
+-            <AllClear text={t.weekAllDone} />
++            <AllClear text={t.weekAllDone} pop={justDone} />
+           ) : (
+             <Held>
+               <AllClear text={t.weekAllDone} />
+@@ -892,12 +895,12 @@ function GetAheadList({ weeks, completedSet, onToggle, unit }) {
+ }
+ 
+ /** A green all-clear; `texts`, every wording it can come to, holds its size. */
+-function AllClear({ text, texts }) {
++function AllClear({ text, texts, pop = false }) {
+   return (
+     <p className="flex items-start gap-2 rounded-xl bg-alxgreen/10 p-3 text-sm font-medium">
+       <CheckCircle2
+         size={18}
+-        className="mt-0.5 flex-none text-alxgreen-700 dark:text-alxgreen"
++        className={`mt-0.5 flex-none text-alxgreen-700 dark:text-alxgreen ${pop ? 'pop-week' : ''}`}
+         aria-hidden="true"
+       />
+       {texts ? <SteadyText texts={texts}>{text}</SteadyText> : <span>{text}</span>}
+diff --git a/src/components/LessonRow.jsx b/src/components/LessonRow.jsx
+index 3a5a462..c0f350f 100644
+--- a/src/components/LessonRow.jsx
++++ b/src/components/LessonRow.jsx
+@@ -1,6 +1,7 @@
+ import { useId, useRef } from 'react'
+ import { Check, HelpCircle, PencilRuler } from 'lucide-react'
+ import GradedBadge from './GradedBadge'
++import { useTurnedOn } from '../hooks/useTurnedOn'
+ import { useLang } from '../i18n/LanguageContext'
+ 
+ /**
+@@ -30,6 +31,7 @@ export const DONE_TEXT = 'text-ink-mute dark:text-paper/60'
+ export default function LessonRow({ lesson, checked, onToggle, highlight = false, meta = '' }) {
+   const { t } = useLang()
+   const titleId = useId()
++  const justTicked = useTurnedOn(checked)
+   // Whether this row's previous click toggled it as a single click: the way a
+   // double or triple click that selects the row's text begins.
+   const toggledByLastClick = useRef(false)
+@@ -95,13 +97,13 @@ export default function LessonRow({ lesson, checked, onToggle, highlight = false
+         aria-checked={checked}
+         aria-labelledby={titleId}
+         onClick={() => onToggle(lesson.id)}
+-        className={`tap-target mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-md border-2 transition-all ${
++        className={`tap-target mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-md border-2 transition-all ${justTicked ? 'pop-box' : ''} ${
+           checked
+             ? 'border-cobalt bg-cobalt text-white'
+             : 'border-ink/50 bg-transparent text-transparent hover:border-cobalt dark:border-white/40'
+         }`}
+       >
+-        <Check size={16} strokeWidth={3} aria-hidden="true" />
++        <Check size={16} strokeWidth={3} className={justTicked ? 'pop-tick' : ''} aria-hidden="true" />
+       </button>
+ 
+       <div className="min-w-0 flex-1">
+diff --git a/src/components/Medal.jsx b/src/components/Medal.jsx
+new file mode 100644
+index 0000000..a68a7d4
+--- /dev/null
++++ b/src/components/Medal.jsx
+@@ -0,0 +1,87 @@
++import { useId } from 'react'
++
++/** Where the sparks fly as the medal lands: sideways and down, never up into the ribbon. */
++const SPARKS = [
++  [-50, -16, '#0452F0'],
++  [-44, 20, '#EAB308'],
++  [-22, 42, '#02B75E'],
++  [6, 46, '#5F3DC4'],
++  [30, 38, '#0452F0'],
++  [50, 14, '#02B75E'],
++  [48, -20, '#EAB308'],
++]
++
++/**
++ * The medal for a finished module, hung on its ribbon from the top edge of the
++ * card it is in: "DA-2" on it, or a star alone for the whole programme.
++ *
++ * It drops in once, swings to rest and throws a few sparks, all within a
++ * second and all transform and opacity, so a slow phone keeps up. With reduced
++ * motion it is simply there (index.css). Drawn here: nothing to download. The
++ * card's title already says what was finished, so a screen reader skips it.
++ */
++export default function Medal({ code, className = '' }) {
++  const id = useId()
++  return (
++    <div className={`medal ${className}`} aria-hidden="true">
++      {/* First, so they come out from behind the disc. */}
++      {SPARKS.map(([x, y, colour]) => (
++        <i
++          key={`${x},${y}`}
++          className="medal-spark"
++          style={{ '--x': `${x}px`, '--y': `${y}px`, background: colour }}
++        />
++      ))}
++      <div className="medal-cut">
++        <svg viewBox="0 0 88 118" className="medal-drop h-full w-full overflow-visible">
++          <defs>
++            <linearGradient id={`${id}face`} x1="0" y1="0" x2="1" y2="1">
++              <stop offset="0" stopColor="#E4F6BC" />
++              <stop offset="1" stopColor="#B3DA5F" />
++            </linearGradient>
++            <clipPath id={`${id}disc`}>
++              <circle cx="44" cy="83" r="29" />
++            </clipPath>
++          </defs>
++          {/* The ribbon, longer than the card shows: the far strap in shade, the near one over it. */}
++          <path d="M90.7-80 73.2-80 35.5 52H53z" fill="#0A2F9E" />
++          <path d="M84-80h-4L42.3 52h4z" fill="#8FB84A" />
++          <path d="M-2.7-80h17.5L52.5 52H35z" fill="#0452F0" />
++          <path d="M4-80h4L45.7 52h-4z" fill="#C4E878" />
++          <rect x="33" y="45" width="22" height="9" rx="3.5" fill="#86AF38" />
++          <rect x="35" y="46.5" width="18" height="2" rx="1" fill="#DAF2A7" />
++          {/* The disc: its shadow, a milled edge, the face, and what is struck on it. */}
++          <circle cx="46.5" cy="86" r="31" fill="#03134F" opacity=".16" />
++          <circle cx="44" cy="83" r="29.5" fill="#86AF38" />
++          <circle cx="44" cy="83" r="29.5" fill="none" stroke="#86AF38" strokeWidth="4.5" strokeLinecap="round" strokeDasharray="0 6.178" />
++          <circle cx="44" cy="83" r="27.5" fill={`url(#${id}face)`} />
++          <circle cx="44" cy="83" r="22.5" fill="#CDEB88" stroke="#93BE43" strokeWidth="1.5" />
++          <path d="M20.5 74a25 25 0 0 1 17-15" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" opacity=".9" />
++          {code ? (
++            <>
++              <path d={star(44, 73, 5)} fill="#03134F" />
++              <text x="44" y="93" textAnchor="middle" fontSize={code.length > 4 ? 11.5 : 13.5} fontWeight="700" letterSpacing="-.3" fill="#03134F" direction="ltr">
++                {code}
++              </text>
++            </>
++          ) : (
++            <path d={star(44, 84, 14)} fill="#03134F" />
++          )}
++          <g clipPath={`url(#${id}disc)`}>
++            <path className="medal-shine" d="M-8 50h14L-8 116h-14z" fill="#fff" />
++          </g>
++        </svg>
++      </div>
++    </div>
++  )
++}
++
++/** A five-pointed star, point up, as a path. */
++function star(cx, cy, r) {
++  const points = Array.from({ length: 10 }, (_, i) => {
++    const reach = i % 2 ? r * 0.44 : r
++    const angle = (Math.PI * i) / 5
++    return `${(cx + reach * Math.sin(angle)).toFixed(2)} ${(cy - reach * Math.cos(angle)).toFixed(2)}`
++  })
++  return `M${points.join('L')}z`
++}
+diff --git a/src/components/MilestoneCelebration.jsx b/src/components/MilestoneCelebration.jsx
+index 898c195..91eef97 100644
+--- a/src/components/MilestoneCelebration.jsx
++++ b/src/components/MilestoneCelebration.jsx
+@@ -1,6 +1,7 @@
+ import { useRef, useState } from 'react'
+ import { MessagesSquare, Share2, X } from 'lucide-react'
+ 
++import Medal from './Medal'
+ import { useDialog } from '../hooks/useDialog'
+ import { useLang } from '../i18n/LanguageContext'
+ import { buildPostText, postParts } from '../lib/milestones'
+@@ -26,6 +27,7 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+   const overlay = useRef(null)
+   const dialog = useRef(null)
+   const shareButton = useRef(null)
++  const [openedAt] = useState(() => performance.now())
+ 
+   /*
+     `post` is what gets copied and sent to LinkedIn — one string, hashtag and
+@@ -70,10 +72,11 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+   return (
+     <div
+       ref={overlay}
+-      className="fixed inset-0 z-50 flex items-end justify-center bg-navy-900/70 p-4 backdrop-blur-sm sm:items-center"
++      className="veil-in fixed inset-0 z-50 flex overflow-y-auto overscroll-contain bg-navy-900/80 p-4"
+       onClick={(e) => {
+-        // Only the backdrop itself, never a click that started on the card.
+-        if (e.target === e.currentTarget) onDismiss()
++        // Only the backdrop itself, never a click that started on the card, nor
++        // the second tap of a double one on the lesson that opened it.
++        if (e.target === e.currentTarget && e.timeStamp - openedAt > 500) onDismiss()
+       }}
+     >
+       <div
+@@ -82,10 +85,11 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+         aria-modal="true"
+         aria-labelledby="milestone-title"
+         dir={t.dir}
+-        className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-navy-800"
++        className="card-in relative m-auto mb-0 w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-navy-800 sm:mb-auto"
+       >
+-        <div className="flex items-start justify-between gap-3">
+-          <div>
++        <Medal code={milestone.code} className="start-4" />
++        <div className="flex min-h-[100px] items-start justify-between gap-3 ps-[88px]">
++          <div className="min-w-0">
+             <p
+               id="milestone-title"
+               className="text-xs font-semibold uppercase tracking-[0.14em] text-alxgreen-700 dark:text-alxgreen"
+diff --git a/src/components/WeekAccordion.jsx b/src/components/WeekAccordion.jsx
+index 87240bd..35a6718 100644
+--- a/src/components/WeekAccordion.jsx
++++ b/src/components/WeekAccordion.jsx
+@@ -2,6 +2,7 @@ import { useState } from 'react'
+ import { AlarmClock, CheckCircle2, ChevronDown, CircleDot, Coffee, ListChecks, Share2 } from 'lucide-react'
+ import LessonRow from './LessonRow'
+ import SteadyText from './SteadyText'
++import { useTurnedOn } from '../hooks/useTurnedOn'
+ import { useLang } from '../i18n/LanguageContext'
+ 
+ /**
+@@ -207,19 +208,18 @@ export default function WeekAccordion({
+             isOpen ? 'rounded-t-[15px]' : 'rounded-[15px]'
+           }`}
+         >
+-          <span
+-            className={`flex h-8 w-8 flex-none items-center justify-center rounded-lg text-xs font-bold ${
+-              allDone
+-                ? 'bg-alxgreen text-navy-900'
+-                : isCurrent
+-                  ? 'bg-lime text-navy-900'
+-                  : overdue > 0
+-                    ? 'bg-amber text-navy-900'
+-                    : 'bg-navy-900/5 text-ink-soft dark:bg-white/10 dark:text-paper/75'
+-            }`}
++          <WeekTile
++            done={allDone}
++            tone={
++              isCurrent
++                ? 'bg-lime text-navy-900'
++                : overdue > 0
++                  ? 'bg-amber text-navy-900'
++                  : 'bg-navy-900/5 text-ink-soft dark:bg-white/10 dark:text-paper/75'
++            }
+           >
+-            {allDone ? <CheckCircle2 size={18} aria-hidden="true" /> : t.number(week.week)}
+-          </span>
++            {t.number(week.week)}
++          </WeekTile>
+ 
+           <div className="min-w-0 flex-1">
+             {/*
+@@ -396,6 +396,23 @@ export default function WeekAccordion({
+   )
+ }
+ 
++/**
++ * A week's number, which becomes a green tick once everything in it is done,
++ * with one bounce if that happens while the learner is looking.
++ */
++function WeekTile({ done, tone, children }) {
++  const justDone = useTurnedOn(done)
++  return (
++    <span
++      className={`flex h-8 w-8 flex-none items-center justify-center rounded-lg text-xs font-bold ${
++        done ? 'bg-alxgreen text-navy-900' : tone
++      } ${justDone ? 'pop-week' : ''}`}
++    >
++      {done ? <CheckCircle2 size={18} aria-hidden="true" /> : children}
++    </span>
++  )
++}
++
+ /** How many of a module's items are ticked, of how many. */
+ function countItems(module, completedSet) {
+   const items = module.weeks.flatMap((w) => w.lessons)
+diff --git a/src/hooks/useDialog.js b/src/hooks/useDialog.js
+index ece64ce..1bd93f4 100644
+--- a/src/hooks/useDialog.js
++++ b/src/hooks/useDialog.js
+@@ -28,7 +28,8 @@ export function useDialog({ overlay, box, start, onDismiss }) {
+     // that control focused.
+     const previous = document.activeElement
+     const opener = overlay.current.contains(previous) ? null : previous
+-    start.current?.focus()
++    // Without scrolling to it: a card taller than the screen opens at its top.
++    start.current?.focus({ preventScroll: true })
+     const behind = [...overlay.current.parentElement.children].filter(
+       (el) => el !== overlay.current && !el.hasAttribute('inert'),
+     )
+diff --git a/src/hooks/useTurnedOn.js b/src/hooks/useTurnedOn.js
+new file mode 100644
+index 0000000..07cad48
+--- /dev/null
++++ b/src/hooks/useTurnedOn.js
+@@ -0,0 +1,14 @@
++import { useState } from 'react'
++
++/**
++ * Whether `on` turned true while this was on screen: the moment to mark, as
++ * against something that was already so when it was drawn.
++ *
++ * Every finished lesson is drawn ticked on every visit. Animating a tick
++ * whenever it is drawn would set off the whole roadmap each time Pace opens.
++ */
++export function useTurnedOn(on) {
++  const [was, setWas] = useState({ on, turned: false })
++  if (was.on !== on) setWas({ on, turned: on })
++  return was.on === on ? was.turned : on
++}
+diff --git a/src/index.css b/src/index.css
+index 37ce731..59b9d55 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -183,6 +183,7 @@
+     *,
+     ::before,
+     ::after {
++      animation-delay: 0s !important;
+       animation-duration: 0.01ms !important;
+       animation-iteration-count: 1 !important;
+       transition-duration: 0.01ms !important;
+@@ -210,6 +211,89 @@
+     @apply min-h-[44px] min-w-[44px];
+   }
+ 
++  /*
++    A lesson ticked, a week finished, a module finished: each moves once, as it
++    happens (useTurnedOn), never as the page loads and never in a loop. Only
++    transform and opacity, so a slow phone keeps up, and the reduced-motion
++    rule above stills them all.
++  */
++  .pop-box,
++  .pop-week {
++    position: relative;
++  }
++
++  .pop-box {
++    animation: pop-box 0.3s ease-out;
++  }
++
++  .pop-tick {
++    animation: pop-tick 0.36s ease-out;
++  }
++
++  .pop-week {
++    animation: pop-week 0.5s;
++  }
++
++  .pop-box::after,
++  .pop-week::after {
++    content: '';
++    position: absolute;
++    inset: -2px;
++    border: 2px solid theme('colors.cobalt.DEFAULT');
++    border-radius: inherit;
++    opacity: 0;
++    pointer-events: none;
++    animation: pop-ring 0.45s ease-out;
++  }
++
++  .pop-week::after {
++    inset: 0;
++    border-color: theme('colors.alxgreen.DEFAULT');
++  }
++
++  .veil-in {
++    animation: veil-in 0.2s 0.1s ease-out backwards;
++  }
++
++  .card-in {
++    animation: card-in 0.28s 0.12s cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
++  }
++
++  .medal {
++    position: absolute;
++    top: 0;
++    width: 88px;
++    height: 118px;
++  }
++
++  /* Cut along the card's top edge only: the swing and the sparks go past the sides. */
++  .medal-cut {
++    position: absolute;
++    inset: 0;
++    clip-path: inset(0 -40px -40px);
++  }
++
++  .medal-drop {
++    transform-origin: 50% -39%;
++    animation: medal-drop 0.68s 0.27s backwards;
++  }
++
++  .medal-shine {
++    opacity: 0;
++    animation: medal-shine 0.32s 0.63s ease-in-out;
++  }
++
++  .medal-spark {
++    position: absolute;
++    left: 46.6%;
++    top: 67.8%;
++    width: 6px;
++    height: 6px;
++    border-radius: 50%;
++    opacity: 0;
++    animation: medal-spark 0.42s 0.52s ease-out;
++  }
++
+   /*
+     Clean Sheet's ground, all of it drawn here so nothing is downloaded: night
+     sky, a crowd of dots with the odd phone light, a white goal with its net,
+@@ -254,3 +338,114 @@
+     scrollbar-color: #132d85 transparent;
+   }
+ }
++
++@keyframes pop-box {
++  35% {
++    transform: scale(0.86);
++  }
++  70% {
++    transform: scale(1.07);
++  }
++}
++
++@keyframes pop-tick {
++  0% {
++    transform: scale(0.2);
++  }
++  50% {
++    transform: scale(1.5);
++  }
++  78% {
++    transform: scale(0.92);
++  }
++}
++
++@keyframes pop-week {
++  0% {
++    transform: scale(0.55) rotate(-14deg);
++  }
++  42% {
++    transform: scale(1.28) rotate(5deg);
++  }
++  68% {
++    transform: scale(0.93);
++  }
++  85% {
++    transform: scale(1.04);
++  }
++}
++
++@keyframes pop-ring {
++  from {
++    opacity: 0.7;
++    transform: scale(0.9);
++  }
++  to {
++    opacity: 0;
++    transform: scale(1.5);
++  }
++}
++
++@keyframes veil-in {
++  from {
++    opacity: 0;
++  }
++}
++
++@keyframes card-in {
++  from {
++    opacity: 0;
++    transform: translateY(28px);
++  }
++  40% {
++    opacity: 1;
++  }
++}
++
++@keyframes medal-drop {
++  0% {
++    transform: translateY(-130px) rotate(-9deg);
++    animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.6);
++  }
++  38% {
++    transform: translateY(8px) rotate(7deg);
++    animation-timing-function: ease-out;
++  }
++  55% {
++    transform: translateY(-3px) rotate(-5deg);
++    animation-timing-function: ease-in-out;
++  }
++  72% {
++    transform: rotate(3deg);
++    animation-timing-function: ease-in-out;
++  }
++  87% {
++    transform: rotate(-1.2deg);
++    animation-timing-function: ease-in-out;
++  }
++}
++
++@keyframes medal-shine {
++  from {
++    opacity: 0.7;
++  }
++  to {
++    opacity: 0.7;
++    transform: translateX(104px);
++  }
++}
++
++@keyframes medal-spark {
++  /* From just behind the disc's edge, so they show the moment it lands. */
++  from {
++    opacity: 1;
++    transform: translate(calc(var(--x) * 0.55), calc(var(--y) * 0.55)) scale(0.5);
++  }
++  60% {
++    opacity: 1;
++  }
++  to {
++    opacity: 0;
++    transform: translate(calc(var(--x) * 1.15), calc(var(--y) * 1.15));
++  }
++}
+-- 
+2.43.0
+

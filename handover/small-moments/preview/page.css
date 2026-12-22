@@ -1,0 +1,24 @@
+.gutter { padding-inline: max(5vw, 16px, env(safe-area-inset-left, 0px)) max(5vw, 16px, env(safe-area-inset-right, 0px)); }
+.wide { max-width: 1160px; margin-inline: auto; }
+.hero { margin-top: calc(-1 * env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); overflow: hidden; }
+.hero-in { position: relative; padding-block: 26px 18px; }
+.hero h1 { font-size: clamp(30px, 5.2vw, 46px); line-height: 1.08; letter-spacing: -0.015em; padding-inline-end: 124px; text-wrap: balance; }
+/* The medal hangs from the very top of the screen, under a phone's status bar. */
+.hero .medal { width: 104px; height: 139.5px; inset-inline-end: 0; }
+.hero .medal-cut { clip-path: inset(-70px -40px -40px); }
+.bar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 20; margin-top: -1px; padding-block: 1px 12px; }
+body::before { content: ''; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); background: theme('colors.navy.900'); z-index: 21; }
+.moments { display: grid; gap: 44px; }
+.moment { min-width: 0; }
+.moment > :last-child { margin-top: 16px; }
+@media (min-width: 640px) and (max-width: 1039px) {
+  .moment { display: grid; grid-template-columns: minmax(0, 210px) minmax(0, 1fr); gap: 28px; align-items: start; }
+  .moment > :last-child { margin-top: 0; }
+  .hero .medal { width: 118px; height: 158.2px; }
+}
+@media (min-width: 1040px) {
+  .moments { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; }
+  .moment { display: grid; grid-template-rows: subgrid; grid-row: span 2; gap: 0; align-content: start; }
+  .hero-in { padding-block: 44px 26px; }
+  .hero .medal { width: 126px; height: 169px; }
+}
