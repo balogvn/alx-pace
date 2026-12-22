@@ -1,0 +1,3154 @@
+From 40dc696267a04f289d429ff83c8f0899726f626d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 15:33:01 +0000
+Subject: [PATCH 2/2] Select XI in Pace: work in progress
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
+---
+ scripts/metrics/sample.mjs                    |  14 +-
+ src/App.cleanSheet.test.js                    |   6 +-
+ src/App.jsx                                   |  29 +-
+ src/App.selectXi.test.js                      | 458 ++++++++++++++++++
+ src/components/CleanSheet.jsx                 | 152 +-----
+ src/components/CleanSheetRow.jsx              |  39 +-
+ src/components/GameParts.jsx                  | 158 ++++++
+ src/components/GameRow.jsx                    |  29 ++
+ src/components/SelectXi.jsx                   | 164 ++-----
+ src/components/SelectXiRow.jsx                |  22 +
+ src/hooks/useLearnerProfile.js                |  20 +-
+ src/i18n/cleanSheetStrings.js                 |  40 +-
+ src/i18n/gameStrings.js                       |  55 +++
+ src/i18n/selectXiStrings.js                   | 353 +++++++++++++-
+ src/i18n/selectXiStrings.test.js              | 109 +++++
+ src/i18n/translations.js                      |  12 +-
+ src/lib/analytics.js                          |   9 +
+ src/lib/analytics.test.js                     |  11 +-
+ src/lib/selectXi.js                           |  43 +-
+ src/lib/selectXi.test.js                      |  90 ++++
+ src/lib/selectXiQueries.js                    |  10 +-
+ src/lib/selectXiQueries.test.js               |  51 +-
+ src/metrics/dashboard/Dashboard.jsx           | 156 +++---
+ .../{cleanSheets.test.jsx => games.test.jsx}  |  34 +-
+ src/metrics/metrics.test.js                   |  31 +-
+ src/metrics/model.js                          |  33 +-
+ src/metrics/slack.js                          |   2 +-
+ 27 files changed, 1650 insertions(+), 480 deletions(-)
+ create mode 100644 src/App.selectXi.test.js
+ create mode 100644 src/components/GameParts.jsx
+ create mode 100644 src/components/GameRow.jsx
+ create mode 100644 src/components/SelectXiRow.jsx
+ create mode 100644 src/i18n/gameStrings.js
+ create mode 100644 src/i18n/selectXiStrings.test.js
+ create mode 100644 src/lib/selectXi.test.js
+ rename src/metrics/dashboard/{cleanSheets.test.jsx => games.test.jsx} (66%)
+
+diff --git a/scripts/metrics/sample.mjs b/scripts/metrics/sample.mjs
+index 2308349..4dd4df5 100644
+--- a/scripts/metrics/sample.mjs
++++ b/scripts/metrics/sample.mjs
+@@ -14,8 +14,8 @@
+  * src/metrics/model.js), so the sample does too, and the dashboard is checked
+  * against all three. A weekday rhythm, a cohort moving week by week through
+  * Data Analytics, a pace mix, installed and browser opens, and from the day
+- * counting them began, finished Clean Sheets. Never committed to the `metrics`
+- * branch.
++ * counting each began, the daily games finished. Never committed to the
++ * `metrics` branch.
+  */
+ import { addDays, buildFile, dayRange, STATUSES, todayUTC } from '../../src/metrics/model.js'
+ import { COLLECT_FROM } from '../../src/metrics/config.js'
+@@ -24,10 +24,11 @@ import { dashboardPassword, newLock, storedText } from './io.mjs'
+ const args = process.argv.slice(2)
+ const to = args.includes('--today') ? args[args.indexOf('--today') + 1] : todayUTC()
+ 
+-// When each set of events began, and the count of finished Clean Sheets.
++// When each set of events began, and the count of each daily game.
+ const PROGRAM_FROM = '2026-10-04'
+ const SINGLE_FROM = '2026-10-12'
+ const SHEETS_FROM = '2026-12-23'
++const TEAMS_FROM = '2026-12-27'
+ 
+ let seed = 42
+ const rand = () => ((seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32)
+@@ -68,6 +69,13 @@ dayRange(COLLECT_FROM, to).forEach((day, i) => {
+     counts['clean-sheet-found-2'] = Math.ceil((finished - solved) / 2)
+     counts['clean-sheet-found-1'] = Math.floor((finished - solved) / 2)
+   }
++  if (day >= TEAMS_FROM) {
++    const finished = Math.round(active * (0.2 + rand() * 0.15))
++    const full = Math.round(finished * (0.5 + rand() * 0.2))
++    counts['select-xi-11-of-11'] = full
++    counts['select-xi-9-of-11'] = Math.ceil((finished - full) / 2)
++    counts['select-xi-5-of-11'] = Math.floor((finished - full) / 2)
++  }
+   days[day] = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
+ })
+ const file = buildFile(days, { site: 'alxpace', updatedAt: `${addDays(to, 0)}T05:23:00Z` })
+diff --git a/src/App.cleanSheet.test.js b/src/App.cleanSheet.test.js
+index 61cf8fb..c0ab66b 100644
+--- a/src/App.cleanSheet.test.js
++++ b/src/App.cleanSheet.test.js
+@@ -90,10 +90,10 @@ afterEach(() => {
+ describe('the way in', () => {
+   it.each(langs)('sits in the status card, where the quote of the day was (%s)', (lang) => {
+     render(LEARNER, lang)
+-    const t = translations[lang].cleanSheet
++    const { cleanSheet: t, games } = translations[lang]
+     const card = container.querySelector(`[aria-label="${translations[lang].pacingStatusAria}"]`)
+     expect(card.contains(row())).toBe(true)
+-    expect(row().textContent).toBe(`Clean Sheet${t.invite}${t.play}`)
++    expect(row().textContent).toBe(`Clean Sheet${t.invite}${games.play}`)
+     expect(game()).toBeFalsy()
+   })
+ 
+@@ -402,7 +402,7 @@ describe('Reset', () => {
+       'alx-clean-sheet': { 1: hits.map((at) => [...at, 1]) },
+     })
+     click(button(translations.en.resetButton))
+-    expect(container.textContent).toContain('your Clean Sheet record')
++    expect(container.textContent).toContain('your game records')
+     click(button(translations.en.resetYes))
+     expect(saved()).toEqual({})
+     expect(saved('alx-tick-dates')).toEqual({})
+diff --git a/src/App.jsx b/src/App.jsx
+index 260ab88..120f0d9 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -11,8 +11,9 @@ import {
+ } from './lib/milestones'
+ import { computePaceStatus } from './lib/paceStatus'
+ import { saveReminderState } from './lib/reminderStore'
+-import { trackAppOpen, trackCleanSheet, trackPacingDaily } from './lib/analytics'
++import { trackAppOpen, trackCleanSheet, trackPacingDaily, trackSelectXi } from './lib/analytics'
+ import { CLEAN_SHEET_HASH, flagsOf, scoreOf } from './lib/cleanSheet'
++import { SELECT_XI_HASH, callsOf, scoreOf as teamScoreOf } from './lib/selectXi'
+ import { useLang } from './i18n/LanguageContext'
+ import { useLearnerProfile } from './hooks/useLearnerProfile'
+ import { useTheme } from './hooks/useTheme'
+@@ -36,6 +37,8 @@ import StartDatePrompt from './components/StartDatePrompt'
+ import Footer from './components/Footer'
+ import CleanSheet from './components/CleanSheet'
+ import CleanSheetRow from './components/CleanSheetRow'
++import SelectXi from './components/SelectXi'
++import SelectXiRow from './components/SelectXiRow'
+ import { MilestoneCelebration } from './components/MilestoneCelebration'
+ 
+ export default function App() {
+@@ -56,6 +59,8 @@ export default function App() {
+     setLessonsCompleted,
+     cleanSheets,
+     flagCleanSheet,
++    selectXis,
++    callUpSelectXi,
+     resetProfile,
+   } = useLearnerProfile()
+ 
+@@ -341,15 +346,22 @@ export default function App() {
+     dismissMilestone()
+   }, [manualMilestone, milestone, dismissMilestone])
+ 
+-  // The day's Clean Sheet, over the page. A celebration waits for it to close:
+-  // a shared link can open it on arrival, with a milestone still to be shown.
++  // The day's games, over the page. A celebration waits for one to close: a
++  // shared link can open it on arrival, with a milestone still to be shown.
+   const [cleanSheetOpen, openCleanSheet, closeCleanSheet] = useHashOpen(CLEAN_SHEET_HASH)
++  const [selectXiOpen, openSelectXi, closeSelectXi] = useHashOpen(SELECT_XI_HASH)
+   const flagSheet = (n, flag) => {
+     flagCleanSheet(n, flag)
+     // Counted with the flag that ends it, never on seeing a finished one again.
+     const { over, found } = scoreOf([...flagsOf(cleanSheets, n), flag])
+     if (over) trackCleanSheet(found)
+   }
++  const callUp = (n, call) => {
++    callUpSelectXi(n, call)
++    // Counted with the call that ends it, as a Clean Sheet is with its flag.
++    const { over, called } = teamScoreOf([...callsOf(selectXis, n), call])
++    if (over) trackSelectXi(called)
++  }
+ 
+   // See takeStep. Declared after shownMilestone, which it reads: a milestone
+   // dialogue that the step brought up (switching to a program with a module
+@@ -464,9 +476,9 @@ export default function App() {
+               <>
+                 {/*
+                   Where-you're-at: behind / on-track / ahead, a progress line,
+-                  the day's Clean Sheet. Keyed by program and week, so the
+-                  catch-up row it keeps for the rest of a visit starts over with
+-                  a new week.
++                  the day's games. Keyed by program and week, so the catch-up
++                  row it keeps for the rest of a visit starts over with a new
++                  week. Select XI is SQL, which only Data Analytics teaches.
+                 */}
+                 <PaceStatusCard
+                   key={`${program}:${pacing.currentWeek}`}
+@@ -477,6 +489,9 @@ export default function App() {
+                   aheadRoom={aheadRoom}
+                 >
+                   <CleanSheetRow today={today} sheets={cleanSheets} onOpen={openCleanSheet} />
++                  {program === 'da' && (
++                    <SelectXiRow today={today} teams={selectXis} onOpen={openSelectXi} />
++                  )}
+                 </PaceStatusCard>
+                 {/*
+                   Past the first week with nothing in the program ticked, the
+@@ -626,6 +641,8 @@ export default function App() {
+           onFlag={flagSheet}
+           onClose={closeCleanSheet}
+         />
++      ) : selectXiOpen ? (
++        <SelectXi today={today} teams={selectXis} onCall={callUp} onClose={closeSelectXi} />
+       ) : shownMilestone ? (
+         <MilestoneCelebration
+           key={shownMilestone.id}
+diff --git a/src/App.selectXi.test.js b/src/App.selectXi.test.js
+new file mode 100644
+index 0000000..bc1da89
+--- /dev/null
++++ b/src/App.selectXi.test.js
+@@ -0,0 +1,458 @@
++// @vitest-environment jsdom
++import { act, createElement } from 'react'
++import { createRoot } from 'react-dom/client'
++import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
++
++import App from './App'
++import { LanguageProvider } from './i18n/LanguageContext'
++import { translations } from './i18n/translations'
++import { APP_URL } from './lib/appUrl'
++import { SCHEDULES } from './lib/schedule'
++import { setOf, teamFor } from './lib/selectXi'
++import { LINES, practiceTeam } from './lib/selectXiQueries'
++
++/*
++  Select XI inside the app: the way in from the status card, a whole match, what
++  is saved of it, and every way out. What makes a query fair, and what each
++  lesson says of it, is tested beside the queries and the strings.
++
++  Every test starts at noon on Tuesday 22 December 2026, the day of team 1.
++*/
++
++const langs = Object.keys(translations)
++const en = translations.en
++const t = en.selectXi
++const NOON = new Date(2026, 11, 22, 12)
++const LEARNER = { program: 'da', startDate: '2026-12-15' }
++
++let container
++let root
++
++const render = (stored = LEARNER, lang = 'en') => {
++  localStorage.setItem('alx-lang', lang)
++  for (const [key, value] of Object.entries(stored)) {
++    localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value))
++  }
++  act(() => root.render(createElement(LanguageProvider, null, createElement(App))))
++}
++/** The app closed and opened again, with only what it saved. */
++const reopen = () => {
++  act(() => root.unmount())
++  root = createRoot(container)
++}
++const click = (el) => act(() => el.click())
++const press = (el, key) =>
++  act(() => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })))
++const saved = (key = 'alx-select-xi') => JSON.parse(localStorage.getItem(key) ?? 'null')
++
++const dialog = () => container.querySelector('[role="dialog"]')
++const game = () => dialog()?.querySelector('#select-xi-title') && dialog()
++const button = (text, within = container) =>
++  [...within.querySelectorAll('button')].find((b) => b.textContent.trim() === text)
++/** The game's row in the status card. */
++const row = () => [...container.querySelectorAll('button')].find((b) => b.textContent.startsWith('Select XI'))
++const box = (i) => game().querySelector(`#select-xi-row-${i}`)
++/** The button at the foot of the screen, and what is said above it. */
++const bar = () => game().querySelector('.sticky button')
++const said = () => game().querySelector('.sticky [role="status"]').textContent
++const callUp = (...rows) => {
++  for (const i of rows) click(box(i))
++  click(bar())
++}
++const plain = (text) => text.replace(/`/g, '')
++
++/** Team 1's queries, by the rows each returns and the rows it doesn't. */
++const { rounds } = teamFor(1)
++const right = rounds.map(({ answer }) => answer)
++const wrong = right.map((answer) => [0, 1, 2, 3, 4, 5, 6].filter((i) => !answer.includes(i)))
++const PLAYED = right.map((rows) => [setOf(rows), 0])
++/** A call for the first query with one player too good to be true, which leaves one place to fill. */
++const oneWrong = [...right[0].slice(1), wrong[0][0]]
++
++/** The browser's Back button; jsdom goes back a moment later, as browsers do. */
++const back = () =>
++  act(async () => {
++    const gone = new Promise((done) => window.addEventListener('popstate', done, { once: true }))
++    window.history.back()
++    await gone
++  })
++
++beforeEach(() => {
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true
++  vi.useFakeTimers({ now: NOON, toFake: ['Date', 'setInterval', 'clearInterval'] })
++  localStorage.clear()
++  window.history.replaceState(null, '', '/')
++  Element.prototype.scrollIntoView = vi.fn()
++  container = document.createElement('div')
++  document.body.appendChild(container)
++  root = createRoot(container)
++})
++afterEach(() => {
++  act(() => root.unmount())
++  container.remove()
++  delete Element.prototype.scrollIntoView
++  vi.restoreAllMocks()
++  vi.useRealTimers()
++})
++
++describe('the way in', () => {
++  it.each(langs)('sits under Clean Sheet in the status card (%s)', (lang) => {
++    render(LEARNER, lang)
++    const { selectXi, games, pacingStatusAria } = translations[lang]
++    const card = container.querySelector(`[aria-label="${pacingStatusAria}"]`)
++    expect(card.contains(row())).toBe(true)
++    expect(row().previousElementSibling.textContent).toMatch(/^Clean Sheet/)
++    expect(row().textContent).toBe(`Select XI${selectXi.invite}${games.play}`)
++    expect(game()).toBeFalsy()
++  })
++
++  it.each(['cc', 'gd'])('is not offered where no SQL is taught (%s)', (program) => {
++    render({ ...LEARNER, program })
++    expect(container.textContent).toContain('Clean Sheet')
++    expect(row()).toBeUndefined()
++  })
++
++  it('says how today’s match is going, then how it went', () => {
++    const miss = [setOf(wrong[0].slice(0, 1)), setOf(wrong[0].slice(0, 1))]
++    for (const [calls, text] of [
++      [PLAYED.slice(0, 1), 'Select XI4 of 11 in the team so farContinue'],
++      [PLAYED, 'Select XIYou picked a full XI todayView'],
++      [[PLAYED[0], miss, miss, miss], 'Select XI4 of 11 in the team todayView'],
++    ]) {
++      localStorage.clear()
++      reopen()
++      render({ ...LEARNER, 'alx-select-xi': { 1: calls } })
++      expect(row().textContent).toBe(text)
++    }
++  })
++})
++
++describe('a match', () => {
++  it('teaches what each query did as its line fills, and ends with a full XI', () => {
++    render()
++    click(row())
++    expect(game().textContent).toContain('Tuesday, December 22 · Team 1 · Easy')
++    rounds.forEach(({ line, kind, say, answer }, i) => {
++      expect(game().querySelector('h3').textContent).toBe(t.lines[line])
++      expect(bar().textContent).toBe(t.pick(answer.length))
++      callUp(...answer)
++      expect(said()).toBe(t.set[line] + plain(t.lessons[kind](say)))
++      expect(bar().textContent).toBe(i < 2 ? t.next[LINES[i + 1]] : t.seeTeam)
++      click(bar())
++      // On to the next query, or the result, with focus on its heading.
++      expect(document.activeElement.textContent).toBe(i < 2 ? t.lines[LINES[i + 1]] : t.endClean)
++    })
++    expect(game().textContent).toContain(
++      `Select XI 1\n🧤\n👕👕👕\n👕👕👕👕\n👕👕👕\nA full XI and no subs used!\n${APP_URL}#select-xi`,
++    )
++    expect(saved()).toEqual({ 1: PLAYED })
++  })
++
++  it('keeps the players a wrong call got right, and shows why another isn’t returned', () => {
++    render()
++    click(row())
++    callUp(...oneWrong)
++    expect(said()).toBe('Not quite. The query returns 2 of those 3. That used a sub.')
++    expect(game().textContent).toContain('2 subs left')
++    for (const i of right[0].slice(1)) expect([box(i).checked, box(i).disabled]).toEqual([true, true])
++    const out = box(wrong[0][0])
++    expect([out.checked, out.disabled]).toEqual([false, true])
++    expect(out.closest('tr').querySelector('th').textContent).toMatch(/, not returned$/)
++    // Team 1 opens with `tackles >= 31`, which this player is short of.
++    expect(out.closest('tr').nextElementSibling.textContent).toMatch(/^\d+ >= 31 false$/)
++    expect(bar().textContent).toBe('Pick 1 more')
++    callUp(right[0][0])
++    expect(said()).toContain(t.set.defenders)
++    expect(saved()[1]).toEqual([
++      [setOf(oneWrong), setOf(wrong[0].slice(0, 1))],
++      [setOf(right[0].slice(0, 1)), 0],
++    ])
++  })
++
++  it('ends at the third wrong call, and teaches what was missed', () => {
++    render()
++    click(row())
++    callUp(...oneWrong)
++    callUp(wrong[0][1])
++    expect(said()).toBe('Not quite. The query doesn’t return that one. That used a sub.')
++    expect(game().textContent).toContain('1 sub left')
++    callUp(wrong[0][2])
++    expect(said()).toMatch(/^You’re out of subs/)
++    expect(box(right[0][0]).closest('tr').querySelector('th').textContent).toMatch(/, returned, but not called up$/)
++    click(bar())
++    expect(document.activeElement.textContent).toBe('Full time: 3 of 11 in the team')
++    for (const { kind, say } of rounds) expect(game().textContent).toContain(plain(t.lessons[kind](say)))
++    expect(game().querySelector('a[href^="https://wa.me/"]').href).toContain(
++      encodeURIComponent('🧤\n👕👕⬜🔁🔁🔁\n⬜⬜⬜⬜\n⬜⬜⬜\n3 of 11 in the team'),
++    )
++  })
++
++  it('takes a call only once the right number of players is ticked', () => {
++    render()
++    click(row())
++    click(bar())
++    for (const i of [0, 1, 2, 3]) click(box(i))
++    expect(bar().textContent).toBe('Untick 1')
++    expect(bar().getAttribute('aria-disabled')).toBe('true')
++    click(bar())
++    expect(saved()).toBeNull()
++    click(box(3))
++    expect(bar().textContent).toBe('Call up these 3')
++    expect(bar().getAttribute('aria-disabled')).toBe('false')
++  })
++
++  it('carries on where it was left', () => {
++    render({ ...LEARNER, 'alx-select-xi': { 1: PLAYED.slice(0, 1) } })
++    click(row())
++    expect(game().querySelector('h3').textContent).toBe('Midfielders')
++    callUp(...right[1])
++    expect(saved()[1]).toEqual(PLAYED.slice(0, 2))
++  })
++
++  it('explains a keyword when it is tapped, and how every row was checked when asked', () => {
++    render()
++    click(row())
++    const help = () => game().querySelector('pre + [role="status"]').textContent
++    expect(help()).toBe(t.hint)
++    click(button('WHERE', game()))
++    expect(help()).toBe(plain(t.words.WHERE))
++    click(button('WHERE', game()))
++    expect(help()).toBe(t.hint)
++    expect(button(t.showChecks, game())).toBeUndefined()
++    callUp(...right[0])
++    click(button(t.showChecks, game()))
++    expect(game().querySelectorAll('tbody li')).toHaveLength(7)
++    expect(button(t.hideChecks, game())).toBeTruthy()
++  })
++
++  it('can be looked back on, query by query, once it is over', () => {
++    render({ ...LEARNER, 'alx-select-xi': { 1: PLAYED } })
++    click(row())
++    const midfield = [...game().querySelectorAll('button')].find((b) => b.textContent === `${t.seeQuery}, Midfielders`)
++    click(midfield)
++    expect(document.activeElement.textContent).toBe('Midfielders')
++    expect(bar().textContent).toBe(t.seeTeam)
++    click(bar())
++    expect(document.activeElement.textContent).toBe(t.endClean)
++    expect(saved()).toEqual({ 1: PLAYED })
++  })
++
++  it('adds only finished daily teams to the record', () => {
++    render({ ...LEARNER, 'alx-select-xi': { 1: PLAYED, 2: PLAYED.slice(0, 2) } })
++    click(row())
++    expect([...game().querySelectorAll('dd')].map((dd) => dd.textContent)).toEqual(['1', '1', '10'])
++  })
++})
++
++/** Starts the practice match that seed 500,000,000 makes at a level, and gives its answers. */
++const practise = (level) => {
++  vi.spyOn(Math, 'random').mockReturnValue(0.5)
++  click(button(en.games.levels[level], game()))
++  return practiceTeam(500_000_000, level).rounds.map(({ answer }) => answer)
++}
++
++describe('the anonymous count', () => {
++  let sent
++
++  beforeEach(() => {
++    sent = []
++    vi.stubEnv('PROD', true)
++    vi.stubGlobal('fetch', (url) => {
++      const path = new URL(url).searchParams.get('p')
++      if (path.startsWith('select-xi')) sent.push(path)
++      return Promise.resolve()
++    })
++  })
++  afterEach(() => {
++    vi.unstubAllEnvs()
++    vi.unstubAllGlobals()
++  })
++
++  it('is sent once, by the call that ends the day’s match', () => {
++    render()
++    click(row())
++    callUp(...right[0])
++    click(bar())
++    callUp(...right[1])
++    click(bar())
++    expect(sent).toEqual([])
++    callUp(...right[2])
++    expect(sent).toEqual(['select-xi-11-of-11'])
++    // Looked at again, now and after a reload, it is the same finished match.
++    click(bar())
++    press(document.activeElement, 'Escape')
++    click(row())
++    reopen()
++    render()
++    click(row())
++    expect(sent).toHaveLength(1)
++  })
++
++  it('says how many were in the team when the subs run out, on a match begun earlier', () => {
++    render({ ...LEARNER, 'alx-select-xi': { 1: [[setOf(oneWrong), setOf(wrong[0].slice(0, 1))]] } })
++    click(row())
++    callUp(wrong[0][1])
++    expect(sent).toEqual([])
++    callUp(wrong[0][2])
++    expect(sent).toEqual(['select-xi-3-of-11'])
++  })
++
++  it('leaves out practice matches', () => {
++    render()
++    click(row())
++    for (const rows of practise('hard')) {
++      callUp(...rows)
++      click(bar())
++    }
++    expect(button(t.another, game())).toBeTruthy()
++    expect(sent).toEqual([])
++  })
++})
++
++describe('practice matches', () => {
++  it('play the same, and are never saved', () => {
++    render()
++    click(row())
++    const answers = practise('hard')
++    expect(game().textContent).toContain('Practice · Hard')
++    for (const rows of answers) {
++      callUp(...rows)
++      click(bar())
++    }
++    expect(document.activeElement.textContent).toBe(t.endClean)
++    expect(game().querySelector('a[href^="https://wa.me/"]')).toBeNull()
++    expect(saved()).toBeNull()
++
++    click(button(t.another, game()))
++    expect(game().textContent).toContain('Practice · Hard')
++    expect(game().querySelector('h3').textContent).toBe('Defenders')
++    click(button(t.today, game()))
++    expect(game().textContent).toContain('Team 1 · Easy')
++    expect(document.activeElement.textContent).toBe('Select XI')
++  })
++})
++
++describe('at midnight', () => {
++  const strike = () => {
++    vi.setSystemTime(new Date(2026, 11, 23, 0, 1))
++    act(() => vi.advanceTimersByTime(60_000))
++  }
++
++  it('brings the new team to one nobody has touched', () => {
++    render()
++    expect(row().textContent).toContain(t.invite)
++    click(row())
++    strike()
++    expect(game().textContent).toContain('Team 2')
++    expect(button(t.today, game())).toBeUndefined()
++  })
++
++  it('leaves a match under way, or its result, on screen beside a way to the new one', () => {
++    render({ ...LEARNER, 'alx-select-xi': { 1: PLAYED.slice(0, 2) } })
++    click(row())
++    strike()
++    callUp(...right[2])
++    click(bar())
++    expect(game().textContent).toContain('Team 1')
++    expect(game().textContent).toContain(t.endClean)
++    expect(game().textContent).not.toContain(t.tomorrow)
++    expect(saved()).toEqual({ 1: PLAYED })
++    click(button(t.today, game()))
++    expect(game().textContent).toContain('Team 2')
++    press(document.activeElement, 'Escape')
++    expect(row().textContent).toContain(t.invite)
++  })
++
++  it('keeps players ticked but not called up yet', () => {
++    render()
++    click(row())
++    click(box(0))
++    strike()
++    expect(game().textContent).toContain('Team 1')
++    expect(box(0).checked).toBe(true)
++  })
++})
++
++describe('ways in and out', () => {
++  it('opens over a page nothing can reach, and hands focus back to its row', () => {
++    render()
++    row().focus()
++    click(row())
++    expect(document.activeElement.textContent).toBe('Select XI')
++    for (const el of game().parentElement.children) expect(el.hasAttribute('inert')).toBe(el !== game())
++    press(document.activeElement, 'Escape')
++    expect(game()).toBeFalsy()
++    expect(container.querySelector('[inert]')).toBeNull()
++    expect(document.activeElement).toBe(row())
++    expect(document.documentElement.style.overflow).toBe('')
++  })
++
++  it('closes on the phone’s Back button, which stays in the app', async () => {
++    render()
++    click(row())
++    expect(window.location.hash).toBe('#select-xi')
++    await back()
++    expect(game()).toBeFalsy()
++    expect(window.location.hash).toBe('')
++    expect(row()).toBeTruthy()
++  })
++
++  it('opens from a shared link, before a newcomer has chosen anything, and closes on the app', () => {
++    window.history.replaceState(null, '', '/#select-xi')
++    render({})
++    expect(game().textContent).toContain('Team 1')
++    callUp(...right[0])
++    press(document.activeElement, 'Escape')
++    expect(game()).toBeFalsy()
++    expect(window.location.href).not.toContain('#')
++    // The program picker, as on any first visit, and now something to reset.
++    expect(container.textContent).toContain(en.pickerTitle)
++    expect(button(en.resetButton)).toBeTruthy()
++  })
++
++  it('opens from a shared link for a learner whose program has no row for it', () => {
++    window.history.replaceState(null, '', '/#select-xi')
++    render({ ...LEARNER, program: 'gd' })
++    expect(game().textContent).toContain('Team 1')
++    press(document.activeElement, 'Escape')
++    expect(game()).toBeFalsy()
++    expect(container.textContent).toContain('Clean Sheet')
++  })
++
++  it('holds a celebration back until it is closed', () => {
++    window.history.replaceState(null, '', '/#select-xi')
++    const firstModule = SCHEDULES.da.modules[0].weeks.flatMap((w) => w.lessons)
++    render({ ...LEARNER, completedLessons: firstModule.map((l) => l.id) })
++    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1)
++    expect(game()).toBeTruthy()
++    press(document.activeElement, 'Escape')
++    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1)
++    expect(game()).toBeFalsy()
++  })
++})
++
++it('is cleared by Reset, with everything else', () => {
++  render({ ...LEARNER, 'alx-select-xi': { 1: PLAYED } })
++  click(button(en.resetButton))
++  expect(container.textContent).toContain('your game records')
++  click(button(en.resetYes))
++  expect(saved()).toEqual({})
++  expect(button(en.resetButton)).toBeUndefined()
++})
++
++it.each([['"x"'], ['[1,2]'], ['{"1":"x"}'], ['{"1":[null,3,[1]]}'], ['not json']])(
++  'starts afresh from a corrupt record: %s',
++  (stored) => {
++    render({ ...LEARNER, 'alx-select-xi': stored })
++    expect(row().textContent).toContain(t.invite)
++    click(row())
++    callUp(...right[0])
++    expect(saved()[1]).toEqual(PLAYED.slice(0, 1))
++  },
++)
++
++it('opens on calls that no longer fit the day’s team, if its queries ever change', () => {
++  render({ ...LEARNER, 'alx-select-xi': { 1: [[127, 0], [127, 0]] } })
++  click(row())
++  expect(game().textContent).toContain(t.endClean)
++})
+diff --git a/src/components/CleanSheet.jsx b/src/components/CleanSheet.jsx
+index 47388ed..9c94b33 100644
+--- a/src/components/CleanSheet.jsx
++++ b/src/components/CleanSheet.jsx
+@@ -1,8 +1,9 @@
+ import { useEffect, useMemo, useRef, useState } from 'react'
+-import { X } from 'lucide-react'
+ 
+ import { Ball, Glove, Grip, Keeper } from './CleanSheetArt'
++import { BAND, Head, PRIMARY, PlayOn, Practice, Record, Share } from './GameParts'
+ import { useDialog } from '../hooks/useDialog'
++import { useStillPage } from '../hooks/useStillPage'
+ import { useLang } from '../i18n/LanguageContext'
+ import {
+   TO_FIND,
+@@ -15,13 +16,6 @@ import {
+   sheetNumber,
+ } from '../lib/cleanSheet'
+ import { LEVELS, address, practiceSheet } from '../lib/cleanSheetTables'
+-import { copyToClipboard } from '../lib/share'
+-
+-const BAND = 'mx-auto w-full max-w-lg px-4 sm:px-5'
+-const PRIMARY =
+-  'inline-flex min-h-[48px] items-center justify-center rounded-xl bg-violet px-5 text-center text-sm font-semibold text-white transition-colors hover:bg-violet-700'
+-const SECONDARY =
+-  'inline-flex min-h-[48px] items-center justify-center rounded-xl border-2 border-violet px-5 text-center text-sm font-semibold text-violet transition-colors hover:bg-violet/10'
+ 
+ const same = (a, b) => Boolean(a && b) && a[0] === b[0] && a[1] === b[1]
+ /** Which mistake a cell belongs to, or -1 where nothing is wrong. */
+@@ -49,17 +43,7 @@ export default function CleanSheet({ today, sheets, onFlag, onClose }) {
+   const card = useRef(null)
+   const ending = useRef(null)
+   useDialog({ overlay, box: overlay, start: title, onDismiss: onClose })
+-
+-  // The page behind keeps its place: a swipe past the end of a sheet shorter
+-  // than the screen would otherwise scroll it.
+-  useEffect(() => {
+-    const { style } = document.documentElement
+-    const before = style.overflow
+-    style.overflow = 'hidden'
+-    return () => {
+-      style.overflow = before
+-    }
+-  }, [])
++  useStillPage()
+ 
+   const [n, setN] = useState(() => sheetNumber(today))
+   // A practice table being played: { seed, level, flags }. Null on a daily sheet.
+@@ -147,7 +131,7 @@ export default function CleanSheet({ today, sheets, onFlag, onClose }) {
+     : [0, 0]
+ 
+   const meta = practice
+-    ? [t.practice, t.levels[level]]
++    ? [app.games.practice, app.games.levels[level]]
+     : [
+         sheetDay(n).toLocaleDateString(app.locale, {
+           weekday: 'long',
+@@ -156,7 +140,7 @@ export default function CleanSheet({ today, sheets, onFlag, onClose }) {
+           timeZone: 'UTC',
+         }),
+         t.sheet(n),
+-        t.levels[sheet.level],
++        app.games.levels[sheet.level],
+       ]
+   const { name, note } = t.tables[sheet.theme]
+ 
+@@ -171,39 +155,15 @@ export default function CleanSheet({ today, sheets, onFlag, onClose }) {
+       <div className="pitch-sky relative isolate overflow-hidden pt-[calc(env(safe-area-inset-top)+0.75rem)]">
+         <div className="pitch-crowd absolute inset-x-0 bottom-0 -z-10 h-[46%]" aria-hidden="true" />
+         <div className={BAND}>
+-          <div className="flex items-start justify-between gap-3">
+-            <div className="min-w-0">
+-              <h2
+-                id="clean-sheet-title"
+-                ref={title}
+-                tabIndex={-1}
+-                className="text-3xl font-bold leading-tight tracking-tight outline-none"
+-              >
+-                Clean Sheet
+-              </h2>
+-              <p className="text-[13px] font-medium text-white/80 first-letter:uppercase">
+-                {meta.join(' · ')}
+-              </p>
+-            </div>
+-            <button
+-              type="button"
+-              onClick={onClose}
+-              aria-label={t.close}
+-              className="tap-target -me-2 -mt-1 flex flex-none items-center justify-center rounded-full text-white/80 transition-colors hover:text-white"
+-            >
+-              <X size={24} aria-hidden="true" />
+-            </button>
+-          </div>
+-          <p className="mt-1 text-sm text-white/90">{t.intro}</p>
+-          {(practice || n !== current) && (
+-            <button
+-              type="button"
+-              onClick={() => show(null)}
+-              className="-mb-1.5 min-h-[44px] text-sm font-semibold text-lime underline underline-offset-4"
+-            >
+-              {t.today}
+-            </button>
+-          )}
++          <Head
++            id="clean-sheet-title"
++            name="Clean Sheet"
++            titleRef={title}
++            meta={meta}
++            intro={t.intro}
++            onClose={onClose}
++            today={(practice || n !== current) && { label: t.today, onClick: () => show(null) }}
++          />
+ 
+           <div className="pitch-goal -mx-3 mt-2.5 rounded-t-lg px-3 pb-3 pt-2 sm:mx-0 sm:px-6">
+             <Keeper mood={mood} look={look} className="mx-auto -mb-2 block h-[84px] w-[172px] overflow-hidden" />
+@@ -273,37 +233,14 @@ export default function CleanSheet({ today, sheets, onFlag, onClose }) {
+       </div>
+ 
+       <div className={`${BAND} space-y-8 pb-[calc(env(safe-area-inset-bottom)+2rem)] pt-8`}>
+-        <section>
+-          <h3 className="text-xl font-bold">{t.practiceTitle}</h3>
+-          <p className="mt-0.5 text-sm text-white/80">{t.practiceNote}</p>
+-          <div className="mt-3 grid grid-cols-3 gap-2.5">
+-            {LEVELS.map((l) => (
+-              <button
+-                key={l}
+-                type="button"
+-                aria-pressed={level === l}
+-                onClick={() => practise(l)}
+-                className={`min-h-[48px] rounded-xl border-2 border-lime text-sm font-semibold transition-colors ${
+-                  level === l ? 'bg-lime text-navy-950' : 'text-lime hover:bg-lime/10'
+-                }`}
+-              >
+-                {t.levels[l]}
+-              </button>
+-            ))}
+-          </div>
+-        </section>
+-        <section>
+-          <h3 className="text-xl font-bold">{t.recordTitle}</h3>
+-          <p className="mt-0.5 text-sm text-white/80">{t.recordNote}</p>
+-          <dl className="mt-3 grid grid-cols-3 gap-2.5">
+-            {Object.entries(recordOf(sheets)).map(([key, value]) => (
+-              <div key={key} className="flex flex-col-reverse justify-end">
+-                <dt className="text-[13px] leading-snug text-white/80">{t.record[key]}</dt>
+-                <dd className="text-4xl font-bold leading-tight">{value}</dd>
+-              </div>
+-            ))}
+-          </dl>
+-        </section>
++        <Practice
++          title={t.practiceTitle}
++          note={t.practiceNote}
++          levels={LEVELS}
++          level={level}
++          onPractise={practise}
++        />
++        <Record totals={recordOf(sheets)} labels={t.record} />
+         <p className="text-xs text-white/70">{t.foot}</p>
+       </div>
+     </div>
+@@ -564,14 +501,7 @@ function Result({ headingRef, sheet, flags, score, n, isToday, onAnother, onToda
+           {isToday && <p className="mt-3 text-sm text-ink-soft">{t.tomorrow}</p>}
+         </>
+       ) : (
+-        <div className="mt-3 flex flex-wrap gap-2.5">
+-          <button type="button" onClick={onAnother} className={`${PRIMARY} flex-1`}>
+-            {t.another}
+-          </button>
+-          <button type="button" onClick={onToday} className={`${SECONDARY} flex-1`}>
+-            {t.today}
+-          </button>
+-        </div>
++        <PlayOn another={t.another} today={t.today} onAnother={onAnother} onToday={onToday} />
+       )}
+       <ol className="mt-4 space-y-3.5">
+         {sheet.mistakes.map((mistake, i) => {
+@@ -596,39 +526,3 @@ function Result({ headingRef, sheet, flags, score, n, isToday, onAnother, onToda
+     </>
+   )
+ }
+-
+-/** The day's result as it will be sent, and two ways to send it. */
+-function Share({ text }) {
+-  const t = useLang().t.cleanSheet
+-  const shown = useRef(null)
+-  const [copied, setCopied] = useState(null)
+-  const copy = async () => {
+-    const done = await copyToClipboard(text)
+-    if (!done) window.getSelection()?.selectAllChildren(shown.current)
+-    setCopied(done)
+-  }
+-  return (
+-    <>
+-      {/* Each line takes its own direction, as it does in the chat it is sent to. */}
+-      <p
+-        ref={shown}
+-        className="mt-2.5 select-all whitespace-pre-wrap break-words rounded-lg bg-navy-900 px-3.5 py-2.5 text-sm font-medium text-white [unicode-bidi:plaintext]"
+-      >
+-        {text}
+-      </p>
+-      <div className="mt-3 flex flex-wrap gap-2.5">
+-        <a
+-          href={`https://wa.me/?text=${encodeURIComponent(text)}`}
+-          target="_blank"
+-          rel="noopener noreferrer"
+-          className={`${PRIMARY} flex-1 whitespace-nowrap`}
+-        >
+-          {t.whatsApp}
+-        </a>
+-        <button type="button" onClick={() => void copy()} className={`${SECONDARY} flex-1 whitespace-nowrap`}>
+-          <span role="status">{copied === null ? t.copy : copied ? t.copied : t.copyByHand}</span>
+-        </button>
+-      </div>
+-    </>
+-  )
+-}
+diff --git a/src/components/CleanSheetRow.jsx b/src/components/CleanSheetRow.jsx
+index d213293..0b270b6 100644
+--- a/src/components/CleanSheetRow.jsx
++++ b/src/components/CleanSheetRow.jsx
+@@ -1,41 +1,22 @@
+-import { Check } from 'lucide-react'
+-
+ import { Glove } from './CleanSheetArt'
++import GameRow from './GameRow'
+ import { useLang } from '../i18n/LanguageContext'
+ import { flagsOf, scoreOf, sheetNumber } from '../lib/cleanSheet'
+ 
+-/**
+- * The way in to the day's Clean Sheet, along the foot of the status card where
+- * the quote of the day was. It says how today's sheet went once it is played.
+- */
++/** The way in to the day's Clean Sheet. `sheets` is every daily result saved here. */
+ export default function CleanSheetRow({ today, sheets, onOpen }) {
+   const t = useLang().t.cleanSheet
+   const flags = flagsOf(sheets, sheetNumber(today))
+   const { found, over, clean } = scoreOf(flags)
+   const begun = flags.length > 0
+-
+   return (
+-    <button
+-      type="button"
+-      onClick={onOpen}
+-      className="group flex min-h-[44px] w-full items-center gap-2.5 text-start"
+-    >
+-      <span className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-navy-900 text-white dark:bg-navy-700">
+-        {over ? (
+-          <Check size={18} strokeWidth={2.5} aria-hidden="true" />
+-        ) : (
+-          <Glove className="h-[22px] w-5" />
+-        )}
+-      </span>
+-      <span className="min-w-0 flex-1 text-xs leading-[1.35]">
+-        <span className="block font-semibold">Clean Sheet</span>
+-        <span className="block text-ink-soft dark:text-paper/75">
+-          {clean ? t.doneClean : over ? t.done(found) : begun ? t.soFar(found) : t.invite}
+-        </span>
+-      </span>
+-      <span className="flex-none rounded-full border border-cobalt/40 px-3.5 py-1.5 text-xs font-semibold text-cobalt-600 transition-colors group-hover:bg-cobalt/10 dark:border-lime/40 dark:text-lime dark:group-hover:bg-lime/10">
+-        {over ? t.view : begun ? t.resume : t.play}
+-      </span>
+-    </button>
++    <GameRow
++      name="Clean Sheet"
++      icon={<Glove className="h-[22px] w-5" />}
++      line={clean ? t.doneClean : over ? t.done(found) : begun ? t.soFar(found) : t.invite}
++      begun={begun}
++      over={over}
++      onOpen={onOpen}
++    />
+   )
+ }
+diff --git a/src/components/GameParts.jsx b/src/components/GameParts.jsx
+new file mode 100644
+index 0000000..b421c87
+--- /dev/null
++++ b/src/components/GameParts.jsx
+@@ -0,0 +1,158 @@
++import { useRef, useState } from 'react'
++import { X } from 'lucide-react'
++
++import { useLang } from '../i18n/LanguageContext'
++import { copyToClipboard } from '../lib/share'
++
++/*
++  What Clean Sheet and Select XI have in common around the game itself. The
++  words they share are `t.games` (src/i18n/gameStrings.js); a game passes in
++  the ones that are its own.
++*/
++
++/** The width both games keep to. */
++export const BAND = 'mx-auto w-full max-w-lg px-4 sm:px-5'
++export const PRIMARY =
++  'inline-flex min-h-[48px] items-center justify-center rounded-xl bg-violet px-5 text-center text-sm font-semibold text-white transition-colors hover:bg-violet-700'
++export const SECONDARY =
++  'inline-flex min-h-[48px] items-center justify-center rounded-xl border-2 border-violet px-5 text-center text-sm font-semibold text-violet transition-colors hover:bg-violet/10'
++
++/**
++ * The top of a game: its name, the day's `meta` line, and the way out. `today`
++ * is the button back to the day's own game, while another one is on screen.
++ */
++export function Head({ id, name, titleRef, meta, intro, onClose, today }) {
++  const t = useLang().t.games
++  return (
++    <>
++      <div className="flex items-start justify-between gap-3">
++        <div className="min-w-0">
++          <h2
++            id={id}
++            ref={titleRef}
++            tabIndex={-1}
++            className="text-3xl font-bold leading-tight tracking-tight outline-none"
++          >
++            {name}
++          </h2>
++          <p className="text-[13px] font-medium text-white/80 first-letter:uppercase">
++            {meta.join(' · ')}
++          </p>
++        </div>
++        <button
++          type="button"
++          onClick={onClose}
++          aria-label={t.close}
++          className="tap-target -me-2 -mt-1 flex flex-none items-center justify-center rounded-full text-white/80 transition-colors hover:text-white"
++        >
++          <X size={24} aria-hidden="true" />
++        </button>
++      </div>
++      <p className="mt-1 text-sm text-white/90">{intro}</p>
++      {today && (
++        <button
++          type="button"
++          onClick={today.onClick}
++          className="-mb-1.5 min-h-[44px] text-sm font-semibold text-lime underline underline-offset-4"
++        >
++          {today.label}
++        </button>
++      )}
++    </>
++  )
++}
++
++/** The day's result as it will be sent, and two ways to send it. */
++export function Share({ text }) {
++  const t = useLang().t.games
++  const shown = useRef(null)
++  const [copied, setCopied] = useState(null)
++  const copy = async () => {
++    const done = await copyToClipboard(text)
++    if (!done) window.getSelection()?.selectAllChildren(shown.current)
++    setCopied(done)
++  }
++  return (
++    <>
++      {/* Each line takes its own direction, as it does in the chat it is sent to. */}
++      <p
++        ref={shown}
++        className="mt-2.5 select-all whitespace-pre-wrap break-words rounded-lg bg-navy-900 px-3.5 py-2.5 text-sm font-medium text-white [unicode-bidi:plaintext]"
++      >
++        {text}
++      </p>
++      <div className="mt-3 flex flex-wrap gap-2.5">
++        <a
++          href={`https://wa.me/?text=${encodeURIComponent(text)}`}
++          target="_blank"
++          rel="noopener noreferrer"
++          className={`${PRIMARY} flex-1 whitespace-nowrap`}
++        >
++          {t.whatsApp}
++        </a>
++        <button type="button" onClick={() => void copy()} className={`${SECONDARY} flex-1 whitespace-nowrap`}>
++          <span role="status">{copied === null ? t.copy : copied ? t.copied : t.copyByHand}</span>
++        </button>
++      </div>
++    </>
++  )
++}
++
++/** What a practice game ends with, having nothing to share: one more, or the day's own. */
++export function PlayOn({ another, today, onAnother, onToday }) {
++  return (
++    <div className="mt-3 flex flex-wrap gap-2.5">
++      <button type="button" onClick={onAnother} className={`${PRIMARY} flex-1`}>
++        {another}
++      </button>
++      <button type="button" onClick={onToday} className={`${SECONDARY} flex-1`}>
++        {today}
++      </button>
++    </div>
++  )
++}
++
++/** Practice at each of the `levels`. `level` is the one being played, if any. */
++export function Practice({ title, note, levels, level, onPractise }) {
++  const t = useLang().t.games
++  return (
++    <section>
++      <h3 className="text-xl font-bold">{title}</h3>
++      <p className="mt-0.5 text-sm text-white/80">{note}</p>
++      <div className="mt-3 grid grid-cols-3 gap-2.5">
++        {levels.map((l) => (
++          <button
++            key={l}
++            type="button"
++            aria-pressed={level === l}
++            onClick={() => onPractise(l)}
++            className={`min-h-[48px] rounded-xl border-2 border-lime text-sm font-semibold transition-colors ${
++              level === l ? 'bg-lime text-navy-950' : 'text-lime hover:bg-lime/10'
++            }`}
++          >
++            {t.levels[l]}
++          </button>
++        ))}
++      </div>
++    </section>
++  )
++}
++
++/** Every finished daily game added up: a number for each of `labels`. */
++export function Record({ totals, labels }) {
++  const t = useLang().t.games
++  return (
++    <section>
++      <h3 className="text-xl font-bold">{t.recordTitle}</h3>
++      <p className="mt-0.5 text-sm text-white/80">{t.recordNote}</p>
++      <dl className="mt-3 grid grid-cols-3 gap-2.5">
++        {Object.entries(totals).map(([key, value]) => (
++          <div key={key} className="flex flex-col-reverse justify-end">
++            <dt className="text-[13px] leading-snug text-white/80">{labels[key]}</dt>
++            <dd className="text-4xl font-bold leading-tight">{value}</dd>
++          </div>
++        ))}
++      </dl>
++    </section>
++  )
++}
+diff --git a/src/components/GameRow.jsx b/src/components/GameRow.jsx
+new file mode 100644
+index 0000000..7b5f2ce
+--- /dev/null
++++ b/src/components/GameRow.jsx
+@@ -0,0 +1,29 @@
++import { Check } from 'lucide-react'
++
++import { useLang } from '../i18n/LanguageContext'
++
++/**
++ * The way in to one of the day's games, along the foot of the status card.
++ * `line` says what today's asks or, once it has been played, how it went.
++ */
++export default function GameRow({ name, icon, line, begun, over, onOpen }) {
++  const t = useLang().t.games
++  return (
++    <button
++      type="button"
++      onClick={onOpen}
++      className="group flex min-h-[44px] w-full items-center gap-2.5 text-start"
++    >
++      <span className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-navy-900 text-white dark:bg-navy-700">
++        {over ? <Check size={18} strokeWidth={2.5} aria-hidden="true" /> : icon}
++      </span>
++      <span className="min-w-0 flex-1 text-xs leading-[1.35]">
++        <span className="block font-semibold">{name}</span>
++        <span className="block text-ink-soft dark:text-paper/75">{line}</span>
++      </span>
++      <span className="flex-none rounded-full border border-cobalt/40 px-3.5 py-1.5 text-xs font-semibold text-cobalt-600 transition-colors group-hover:bg-cobalt/10 dark:border-lime/40 dark:text-lime dark:group-hover:bg-lime/10">
++        {over ? t.view : begun ? t.resume : t.play}
++      </span>
++    </button>
++  )
++}
+diff --git a/src/components/SelectXi.jsx b/src/components/SelectXi.jsx
+index 72ad4b5..aad1aea 100644
+--- a/src/components/SelectXi.jsx
++++ b/src/components/SelectXi.jsx
+@@ -1,6 +1,7 @@
+ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+ import { Check, ChevronRight, HelpCircle, X } from 'lucide-react'
+ 
++import { BAND, Head, PlayOn, Practice, Record, Share } from './GameParts'
+ import { Pitch, Shirt, Sub } from './SelectXiArt'
+ import { useDialog } from '../hooks/useDialog'
+ import { useStillPage } from '../hooks/useStillPage'
+@@ -19,13 +20,6 @@ import {
+   teamNumber,
+ } from '../lib/selectXi'
+ import { LEVELS, LINES, practiceTeam, sqlOf, why } from '../lib/selectXiQueries'
+-import { copyToClipboard } from '../lib/share'
+-
+-const BAND = 'mx-auto w-full max-w-lg px-4 sm:px-5'
+-const PRIMARY =
+-  'inline-flex min-h-[48px] items-center justify-center rounded-xl bg-violet px-5 text-center text-sm font-semibold text-white transition-colors hover:bg-violet-700'
+-const SECONDARY =
+-  'inline-flex min-h-[48px] items-center justify-center rounded-xl border-2 border-violet px-5 text-center text-sm font-semibold text-violet transition-colors hover:bg-violet/10'
+ 
+ /** What is on screen after the last query: the team. */
+ const RESULT = LINES.length
+@@ -110,7 +104,7 @@ export default function SelectXi({ today, teams, onCall, onClose }) {
+     squad.rows.filter((_, row) => rounds[i].found & (1 << row)).map(({ name }) => name),
+   )
+   const meta = practice
+-    ? [t.practice, t.levels[level]]
++    ? [app.games.practice, app.games.levels[level]]
+     : [
+         teamDay(n).toLocaleDateString(app.locale, {
+           weekday: 'long',
+@@ -119,7 +113,7 @@ export default function SelectXi({ today, teams, onCall, onClose }) {
+           timeZone: 'UTC',
+         }),
+         t.team(n),
+-        t.levels[team.level],
++        app.games.levels[team.level],
+       ]
+ 
+   return (
+@@ -134,37 +128,15 @@ export default function SelectXi({ today, teams, onCall, onClose }) {
+       <div className="pitch-sky relative isolate overflow-hidden pt-[calc(env(safe-area-inset-top)+0.75rem)]">
+         <div className="pitch-crowd absolute inset-x-0 bottom-0 -z-10 h-8" aria-hidden="true" />
+         <div className={`${BAND} pb-9`}>
+-          <div className="flex items-start justify-between gap-3">
+-            <div className="min-w-0">
+-              <h2
+-                id="select-xi-title"
+-                ref={title}
+-                tabIndex={-1}
+-                className="text-3xl font-bold leading-tight tracking-tight outline-none"
+-              >
+-                Select XI
+-              </h2>
+-              <p className="text-[13px] font-medium text-white/80 first-letter:uppercase">{meta.join(' · ')}</p>
+-            </div>
+-            <button
+-              type="button"
+-              onClick={onClose}
+-              aria-label={t.close}
+-              className="tap-target -me-2 -mt-1 flex flex-none items-center justify-center rounded-full text-white/80 transition-colors hover:text-white"
+-            >
+-              <X size={24} aria-hidden="true" />
+-            </button>
+-          </div>
+-          <p className="mt-1 text-sm text-white/90">{t.intro}</p>
+-          {(practice || n !== current) && (
+-            <button
+-              type="button"
+-              onClick={() => show(null)}
+-              className="-mb-1.5 min-h-[44px] text-sm font-semibold text-lime underline underline-offset-4"
+-            >
+-              {t.today}
+-            </button>
+-          )}
++          <Head
++            id="select-xi-title"
++            name="Select XI"
++            titleRef={title}
++            meta={meta}
++            intro={t.intro}
++            onClose={onClose}
++            today={(practice || n !== current) && { label: t.today, onClick: () => show(null) }}
++          />
+         </div>
+       </div>
+ 
+@@ -205,44 +177,21 @@ export default function SelectXi({ today, teams, onCall, onClose }) {
+           subs={subs}
+           last={calls.at(-1)}
+           picked={picked}
+-          onPick={(row) => setPicked(picked ^ (1 << row))}
++          onPick={(row) => setPicked((rows) => rows ^ (1 << row))}
+           onCall={call}
+           onNext={() => go(over ? RESULT : at + 1)}
+         />
+       )}
+ 
+       <div className={`${BAND} space-y-8 pb-[calc(env(safe-area-inset-bottom)+2rem)] pt-8`}>
+-        <section>
+-          <h3 className="text-xl font-bold">{t.practiceTitle}</h3>
+-          <p className="mt-0.5 text-sm text-white/80">{t.practiceNote}</p>
+-          <div className="mt-3 grid grid-cols-3 gap-2.5">
+-            {LEVELS.map((l) => (
+-              <button
+-                key={l}
+-                type="button"
+-                aria-pressed={level === l}
+-                onClick={() => practise(l)}
+-                className={`min-h-[48px] rounded-xl border-2 border-lime text-sm font-semibold transition-colors ${
+-                  level === l ? 'bg-lime text-navy-950' : 'text-lime hover:bg-lime/10'
+-                }`}
+-              >
+-                {t.levels[l]}
+-              </button>
+-            ))}
+-          </div>
+-        </section>
+-        <section>
+-          <h3 className="text-xl font-bold">{t.recordTitle}</h3>
+-          <p className="mt-0.5 text-sm text-white/80">{t.recordNote}</p>
+-          <dl className="mt-3 grid grid-cols-3 gap-2.5">
+-            {Object.entries(recordOf(teams)).map(([key, value]) => (
+-              <div key={key} className="flex flex-col-reverse justify-end">
+-                <dt className="text-[13px] leading-snug text-white/80">{t.record[key]}</dt>
+-                <dd className="text-4xl font-bold leading-tight">{value}</dd>
+-              </div>
+-            ))}
+-          </dl>
+-        </section>
++        <Practice
++          title={t.practiceTitle}
++          note={t.practiceNote}
++          levels={LEVELS}
++          level={level}
++          onPractise={practise}
++        />
++        <Record totals={recordOf(teams)} labels={t.record} />
+         <p className="text-[13px] text-white/70">{t.foot}</p>
+       </div>
+     </div>
+@@ -253,7 +202,7 @@ export default function SelectXi({ today, teams, onCall, onClose }) {
+ function Rich({ children, code = '' }) {
+   return children.split('`').map((part, i) =>
+     i % 2 ? (
+-      <code key={i} dir="ltr" lang="en" className={`whitespace-nowrap font-mono text-[0.94em] font-semibold ${code}`}>
++      <code key={i} dir="ltr" lang="en" className={`whitespace-nowrap font-mono text-[max(13px,0.94em)] font-semibold ${code}`}>
+         {part}
+       </code>
+     ) : (
+@@ -295,7 +244,7 @@ function Round({ headingRef, at, game, score, open, over, subs, last, picked, on
+             type="button"
+             aria-pressed={checks}
+             onClick={() => setChecks(!checks)}
+-            className="min-h-[44px] text-sm font-semibold text-lime underline underline-offset-4"
++            className="min-h-[44px] text-start text-sm font-semibold text-lime underline underline-offset-4"
+           >
+             {checks ? t.hideChecks : t.showChecks}
+           </button>
+@@ -416,7 +365,8 @@ const ROW = {
+  * and left to right in every language.
+  */
+ function Squad({ line, squad: { cols, rows }, stateOf, picked, onPick, checksOf }) {
+-  const t = useLang().t.selectXi
++  const { lang, t: app } = useLang()
++  const t = app.selectXi
+   const number = (col) => rows.some((row) => typeof row[col] === 'number')
+   return (
+     <div className="on-paper overflow-hidden rounded-b-2xl bg-white text-ink">
+@@ -473,7 +423,7 @@ function Squad({ line, squad: { cols, rows }, stateOf, picked, onPick, checksOf
+                         className={`text-left font-semibold ${PAD}`}
+                       >
+                         <span className={state === 'out' ? 'line-through' : undefined}>{row.name}</span>
+-                        {t.state[state] && <span className="sr-only">, {t.state[state]}</span>}
++                        {t.state[state] && <span lang={lang} className="sr-only">, {t.state[state]}</span>}
+                       </th>
+                     ) : (
+                       <td
+@@ -504,15 +454,20 @@ function Squad({ line, squad: { cols, rows }, stateOf, picked, onPick, checksOf
+ 
+ /** Each test a row went through, with its own values in it, and how it came out. */
+ function Checks({ steps }) {
+-  const t = useLang().t.selectXi
++  const { lang, t: app } = useLang()
++  const t = app.selectXi
+   const words = ({ sql, place, by, skipped, is, club, country }) => {
+     if (sql) return `\`${sql}\` ${t.truth[is]}`
+-    if (place) return [t.place(place, by), skipped ? t.skipped : !is && t.pastLimit].filter(Boolean).join(', ')
++    if (place) {
++      const at = t.place(place, by)
++      return skipped ? t.skipped(at) : is ? at : t.pastLimit(at)
++    }
+     const value = club === null ? 'NULL' : `'${club}'`
+     return country ? t.inClubs(value, country) : t.notInClubs(value)
+   }
+   return (
+-    <ul className="flex flex-col gap-y-0.5 text-[13px] leading-5">
++    // In the learner's language, inside a table that is in English.
++    <ul dir={app.dir} lang={lang} className="flex w-fit flex-col gap-y-0.5 text-[13px] leading-5">
+       {steps.map((step, i) => (
+         <li key={i} className="flex items-start gap-1.5">
+           {step.is === true ? (
+@@ -572,7 +527,7 @@ function Bar({ at, game, score, open, over, subs, last, picked, onCall, onNext }
+         </div>
+         <div className={`flex items-center gap-3 ${open ? 'justify-between' : 'mt-3'}`}>
+           {open && (
+-            <p className="text-[13px] font-semibold leading-tight">
++            <p className="flex-none whitespace-nowrap text-[13px] font-semibold leading-tight">
+               <span className="flex gap-0.5" aria-hidden="true">
+                 {Array.from({ length: SUBS }, (_, i) => (
+                   <Sub key={i} used={i >= SUBS - subs} plain={again} className="h-6 w-6" />
+@@ -585,8 +540,8 @@ function Bar({ at, game, score, open, over, subs, last, picked, onCall, onNext }
+             type="button"
+             aria-disabled={open && !ready}
+             onClick={open ? (ready ? onCall : undefined) : onNext}
+-            className={`inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl px-5 text-[15px] font-semibold transition-colors ${
+-              open ? 'min-w-[188px]' : 'w-full'
++            className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl px-4 text-[15px] font-semibold leading-tight transition-colors ${
++              open ? 'max-w-[240px]' : ''
+             } ${
+               open && !ready
+                 ? lit
+@@ -633,14 +588,7 @@ function Result({ headingRef, team, progress, n, isToday, onLook, onAnother, onT
+           {isToday && <p className="mt-3 text-sm text-ink-soft">{t.tomorrow}</p>}
+         </>
+       ) : (
+-        <div className="mt-3 flex flex-wrap gap-2.5">
+-          <button type="button" onClick={onAnother} className={`${PRIMARY} flex-1`}>
+-            {t.another}
+-          </button>
+-          <button type="button" onClick={onToday} className={`${SECONDARY} flex-1`}>
+-            {t.today}
+-          </button>
+-        </div>
++        <PlayOn another={t.another} today={t.today} onAnother={onAnother} onToday={onToday} />
+       )}
+       <h4 className="mt-5 text-lg font-bold">{text ? t.lookBack : t.lookBackPractice}</h4>
+       <ol className="mt-1">
+@@ -670,39 +618,3 @@ function Result({ headingRef, team, progress, n, isToday, onLook, onAnother, onT
+     </div>
+   )
+ }
+-
+-/** The day's result as it will be sent, and two ways to send it. */
+-function Share({ text }) {
+-  const t = useLang().t.selectXi
+-  const shown = useRef(null)
+-  const [copied, setCopied] = useState(null)
+-  const copy = async () => {
+-    const done = await copyToClipboard(text)
+-    if (!done) window.getSelection()?.selectAllChildren(shown.current)
+-    setCopied(done)
+-  }
+-  return (
+-    <>
+-      {/* Each line takes its own direction, as it does in the chat it is sent to. */}
+-      <p
+-        ref={shown}
+-        className="mt-2.5 select-all whitespace-pre-wrap break-words rounded-lg bg-navy-900 px-3.5 py-2.5 text-sm font-medium text-white [unicode-bidi:plaintext]"
+-      >
+-        {text}
+-      </p>
+-      <div className="mt-3 flex flex-wrap gap-2.5">
+-        <a
+-          href={`https://wa.me/?text=${encodeURIComponent(text)}`}
+-          target="_blank"
+-          rel="noopener noreferrer"
+-          className={`${PRIMARY} flex-1 whitespace-nowrap`}
+-        >
+-          {t.whatsApp}
+-        </a>
+-        <button type="button" onClick={() => void copy()} className={`${SECONDARY} flex-1 whitespace-nowrap`}>
+-          <span role="status">{copied === null ? t.copy : copied ? t.copied : t.copyByHand}</span>
+-        </button>
+-      </div>
+-    </>
+-  )
+-}
+diff --git a/src/components/SelectXiRow.jsx b/src/components/SelectXiRow.jsx
+new file mode 100644
+index 0000000..6e00e36
+--- /dev/null
++++ b/src/components/SelectXiRow.jsx
+@@ -0,0 +1,22 @@
++import GameRow from './GameRow'
++import { Shirt } from './SelectXiArt'
++import { useLang } from '../i18n/LanguageContext'
++import { callsOf, scoreOf, teamNumber } from '../lib/selectXi'
++
++/** The way in to the day's Select XI. `teams` is every daily team saved here. */
++export default function SelectXiRow({ today, teams, onOpen }) {
++  const t = useLang().t.selectXi
++  const calls = callsOf(teams, teamNumber(today))
++  const { called, full, over } = scoreOf(calls)
++  const begun = calls.length > 0
++  return (
++    <GameRow
++      name="Select XI"
++      icon={<Shirt look="in" className="h-[22px] w-6" />}
++      line={full ? t.doneFull : over ? t.done(called) : begun ? t.soFar(called) : t.invite}
++      begun={begun}
++      over={over}
++      onOpen={onOpen}
++    />
++  )
++}
+diff --git a/src/hooks/useLearnerProfile.js b/src/hooks/useLearnerProfile.js
+index 0973050..142d731 100644
+--- a/src/hooks/useLearnerProfile.js
++++ b/src/hooks/useLearnerProfile.js
+@@ -5,6 +5,7 @@ import { PROGRAM_KEY, isProgramId } from '../lib/programs'
+ import { toISODateString } from '../lib/pacing'
+ import { addTickDates, removeTickDates } from '../lib/tickDates'
+ import { flagsOf } from '../lib/cleanSheet'
++import { callsOf } from '../lib/selectXi'
+ 
+ /**
+  * Zero-login learner profile persisted entirely in localStorage.
+@@ -19,6 +20,8 @@ import { flagsOf } from '../lib/cleanSheet'
+  *                        the ticks that have one — see src/lib/tickDates.js)
+  *   - alx-clean-sheet   (JSON object: the flags raised on each daily Clean
+  *                        Sheet played — see src/lib/cleanSheet.js)
++ *   - alx-select-xi     (JSON object: the calls made for each daily Select XI
++ *                        team — see src/lib/selectXi.js)
+  *
+  * Lesson ids are namespaced by module code (da-…, cc-…, gd-…), so one
+  * completedLessons array safely holds every program's progress: switching
+@@ -39,6 +42,7 @@ const KEY_START = 'startDate'
+ const KEY_COMPLETED = 'completedLessons'
+ const KEY_TICK_DATES = 'alx-tick-dates'
+ const KEY_CLEAN_SHEET = 'alx-clean-sheet'
++const KEY_SELECT_XI = 'alx-select-xi'
+ 
+ export function useLearnerProfile() {
+   const [storedProgram, setStoredProgram] = useLocalStorage(PROGRAM_KEY, '', { raw: true })
+@@ -62,6 +66,7 @@ export function useLearnerProfile() {
+   // The dates today's unticks took away, for a tick put straight back.
+   const undone = useRef(null)
+   const [cleanSheets, setCleanSheets] = useLocalStorage(KEY_CLEAN_SHEET, {})
++  const [selectXis, setSelectXis] = useLocalStorage(KEY_SELECT_XI, {})
+ 
+   // Guardrail: coerce whatever is in storage into a clean, deduplicated array
+   // of known ids, so the visible count can never disagree with the percent.
+@@ -75,7 +80,7 @@ export function useLearnerProfile() {
+   /*
+     Whether "Reset" has anything to clear: a program, a name, a start date,
+     ticks in ANY program (completedLessons above holds the active program's
+-    only, and none at all before one is chosen), or a Clean Sheet played, which
++    only, and none at all before one is chosen), or a daily game played, which
+     a friend's shared link offers before any of the others. The footer offers
+     reset only then, so a first visit is not offered to reset nothing, and must
+     offer it whenever any of this exists, or a learner could not clear their
+@@ -84,7 +89,8 @@ export function useLearnerProfile() {
+   const hasLearnerData =
+     Boolean(program || learnerName || startDate) ||
+     (Array.isArray(completedRaw) && completedRaw.length > 0) ||
+-    Object.keys(cleanSheets ?? {}).length > 0
++    Object.keys(cleanSheets ?? {}).length > 0 ||
++    Object.keys(selectXis ?? {}).length > 0
+ 
+   /*
+     Ticks (`completed` true), unticks (false) or toggles (left out) `ids`, and
+@@ -140,6 +146,12 @@ export function useLearnerProfile() {
+     [setCleanSheets],
+   )
+ 
++  // One more call for daily team `n`: [players picked, wrong ones], as bits.
++  const callUpSelectXi = useCallback(
++    (n, call) => setSelectXis((prev) => ({ ...prev, [n]: [...callsOf(prev, n), call] })),
++    [setSelectXis],
++  )
++
+   const updateProgram = useCallback(
+     (id) => {
+       if (isProgramId(id)) setStoredProgram(id)
+@@ -169,6 +181,7 @@ export function useLearnerProfile() {
+     setTickDates({})
+     undone.current = null
+     setCleanSheets({})
++    setSelectXis({})
+   }, [
+     setStoredProgram,
+     setLearnerName,
+@@ -176,6 +189,7 @@ export function useLearnerProfile() {
+     setCompletedRaw,
+     setTickDates,
+     setCleanSheets,
++    setSelectXis,
+   ])
+ 
+   return {
+@@ -193,6 +207,8 @@ export function useLearnerProfile() {
+     setLessonsCompleted,
+     cleanSheets,
+     flagCleanSheet,
++    selectXis,
++    callUpSelectXi,
+     resetProfile,
+   }
+ }
+diff --git a/src/i18n/cleanSheetStrings.js b/src/i18n/cleanSheetStrings.js
+index 1f0af20..b1b9cd4 100644
+--- a/src/i18n/cleanSheetStrings.js
++++ b/src/i18n/cleanSheetStrings.js
+@@ -1,6 +1,6 @@
+ /**
+- * Everything Clean Sheet says, in English, French and Arabic. translations.js
+- * serves it as `t.cleanSheet`.
++ * What only Clean Sheet says, in English, French and Arabic. translations.js
++ * serves it as `t.cleanSheet`, and what it shares with Select XI as `t.games`.
+  *
+  * The tables are English in every language, headers included, and
+  * src/lib/cleanSheetTables.js says why. So a French or Arabic sentence about a
+@@ -60,16 +60,10 @@ export const cleanSheetStrings = {
+     soFar: (found) => `${found} of 3 found so far`,
+     doneClean: 'You kept a clean sheet today',
+     done: (found) => `${found} of 3 found today`,
+-    play: 'Play',
+-    resume: 'Continue',
+-    view: 'View',
+ 
+     // The game
+     intro: 'Find 3 mistakes before you miss 3 times.',
+     sheet: (n) => `Sheet ${n}`,
+-    levels: { easy: 'Easy', medium: 'Medium', hard: 'Hard' },
+-    practice: 'Practice',
+-    close: 'Close',
+     found: (n) => `${n} found`,
+     missed: (n) => count(n, 'miss', 'misses'),
+     prompt: 'Tap a cell that looks wrong, then flag it.',
+@@ -85,10 +79,6 @@ export const cleanSheetStrings = {
+     endClean: 'You kept a clean sheet!',
+     endAll: (missed) => `All three found, with ${missed === 1 ? 'one miss' : 'two misses'}`,
+     endOver: (found) => `It’s over: you found ${found} of 3`,
+-    whatsApp: 'Share on WhatsApp',
+-    copy: 'Copy result',
+-    copied: 'Copied',
+-    copyByHand: 'Selected, now copy it',
+     shareClean: 'Kept a clean sheet!',
+     shareScore: (found, missed) => `${found} of 3 found, ${count(missed, 'miss', 'misses')}`,
+     tomorrow: 'Everyone gets this same sheet today. The next one comes at midnight.',
+@@ -100,8 +90,6 @@ export const cleanSheetStrings = {
+     wasMissed: 'missed',
+     practiceTitle: 'Practice tables',
+     practiceNote: 'A fresh one every time. They don’t change your record.',
+-    recordTitle: 'Your record',
+-    recordNote: 'Miss a day and you lose nothing.',
+     record: { played: 'Sheets played', clean: 'Clean sheets', found: 'Mistakes caught' },
+     foot: 'The daily sheet is easiest on Monday and hardest on Sunday. The names and numbers in the tables are made up.',
+ 
+@@ -239,15 +227,9 @@ export const cleanSheetStrings = {
+     soFar: (found) => `${frCount(found, 'trouvée', 'trouvées')} sur 3 pour l’instant`,
+     doneClean: 'Cage inviolée aujourd’hui\u202f!',
+     done: (found) => `${frCount(found, 'trouvée', 'trouvées')} sur 3 aujourd’hui`,
+-    play: 'Jouer',
+-    resume: 'Continuer',
+-    view: 'Voir',
+ 
+     intro: 'Trouve les 3 erreurs avant de te tromper 3 fois.',
+     sheet: (n) => `Feuille ${n}`,
+-    levels: { easy: 'Facile', medium: 'Moyen', hard: 'Difficile' },
+-    practice: 'Entraînement',
+-    close: 'Fermer',
+     found: (n) => frCount(n, 'trouvée', 'trouvées'),
+     missed: (n) => frCount(n, 'raté', 'ratés'),
+     prompt: 'Touche une cellule qui te semble fausse, puis signale-la.',
+@@ -263,10 +245,6 @@ export const cleanSheetStrings = {
+     endClean: 'Tu as gardé ta cage inviolée\u202f!',
+     endAll: (missed) => `Les trois trouvées, avec ${missed === 1 ? 'un raté' : 'deux ratés'}`,
+     endOver: (found) => `C’est fini\u00a0: ${frCount(found, 'trouvée', 'trouvées')} sur 3`,
+-    whatsApp: 'Partager sur WhatsApp',
+-    copy: 'Copier le résultat',
+-    copied: 'Copié',
+-    copyByHand: 'Sélectionné, copie-le',
+     shareClean: 'Cage inviolée\u202f!',
+     shareScore: (found, missed) =>
+       `${frCount(found, 'trouvée', 'trouvées')} sur 3, ${frCount(missed, 'raté', 'ratés')}`,
+@@ -279,8 +257,6 @@ export const cleanSheetStrings = {
+     wasMissed: 'manquée',
+     practiceTitle: 'Tableaux d’entraînement',
+     practiceNote: 'Un nouveau à chaque fois. Ils ne changent pas ton bilan.',
+-    recordTitle: 'Ton bilan',
+-    recordNote: 'Si tu sautes un jour, tu ne perds rien.',
+     record: { played: 'Feuilles jouées', clean: 'Cages inviolées', found: 'Erreurs trouvées' },
+     foot: 'La feuille du jour est la plus facile le lundi et la plus difficile le dimanche. Les noms et les chiffres des tableaux sont inventés. Les formules sont en anglais\u00a0: SOMME y devient SUM.',
+ 
+@@ -434,15 +410,9 @@ export const cleanSheetStrings = {
+     soFar: (found) => `وجدت ${found} من 3 حتى الآن`,
+     doneClean: 'حافظت على نظافة شباكك اليوم',
+     done: (found) => `وجدت ${found} من 3 اليوم`,
+-    play: 'العب',
+-    resume: 'تابع',
+-    view: 'عرض',
+ 
+     intro: 'اعثر على الأخطاء الثلاثة قبل أن تخطئ 3 مرات.',
+     sheet: (n) => `الورقة ${n}`,
+-    levels: { easy: 'سهل', medium: 'متوسط', hard: 'صعب' },
+-    practice: 'تمرين',
+-    close: 'إغلاق',
+     found: (n) => `وجدت: ${n}`,
+     missed: (n) => `أخطأت: ${n}`,
+     prompt: 'اضغط على خلية تبدو خاطئة، ثم علّمها.',
+@@ -458,10 +428,6 @@ export const cleanSheetStrings = {
+     endClean: 'حافظت على نظافة شباكك!',
+     endAll: (missed) => `وجدت الأخطاء الثلاثة، مع ${arMisses(missed)}`,
+     endOver: (found) => `انتهت اللعبة: وجدت ${found} من 3`,
+-    whatsApp: 'المشاركة على واتساب',
+-    copy: 'نسخ النتيجة',
+-    copied: 'تم النسخ',
+-    copyByHand: 'حُدّد النص، انسخه الآن',
+     shareClean: 'حافظت على نظافة شباكي!',
+     shareScore: (found, missed) => `وجدت ${found} من 3، مع ${arMisses(missed)}`,
+     tomorrow: 'الجميع يحصل على الورقة نفسها اليوم. تصدر ورقة جديدة عند منتصف الليل.',
+@@ -473,8 +439,6 @@ export const cleanSheetStrings = {
+     wasMissed: 'فاتك',
+     practiceTitle: 'جداول للتمرين',
+     practiceNote: 'جدول جديد في كل مرة، ولا يغيّر سجلّك.',
+-    recordTitle: 'سجلّك',
+-    recordNote: 'إن فاتك يوم فلن تخسر شيئًا.',
+     record: { played: 'أوراق لعبتها', clean: 'شباك نظيفة', found: 'أخطاء اكتشفتها' },
+     foot: 'أسهل الأوراق يوم الاثنين وأصعبها يوم الأحد. الأسماء والأرقام في الجداول من الخيال.',
+ 
+diff --git a/src/i18n/gameStrings.js b/src/i18n/gameStrings.js
+new file mode 100644
+index 0000000..4d69446
+--- /dev/null
++++ b/src/i18n/gameStrings.js
+@@ -0,0 +1,55 @@
++/**
++ * The words Clean Sheet and Select XI share, in English, French and Arabic:
++ * their buttons and levels, sharing a result, and the record. translations.js
++ * serves them as `t.games`; what only one game says is in its own file.
++ */
++export const gameStrings = {
++  en: {
++    // The status card's rows
++    play: 'Play',
++    resume: 'Continue',
++    view: 'View',
++
++    close: 'Close',
++    practice: 'Practice',
++    levels: { easy: 'Easy', medium: 'Medium', hard: 'Hard' },
++    whatsApp: 'Share on WhatsApp',
++    copy: 'Copy result',
++    copied: 'Copied',
++    copyByHand: 'Selected, now copy it',
++    recordTitle: 'Your record',
++    recordNote: 'Miss a day and you lose nothing.',
++  },
++
++  fr: {
++    play: 'Jouer',
++    resume: 'Continuer',
++    view: 'Voir',
++
++    close: 'Fermer',
++    practice: 'Entraînement',
++    levels: { easy: 'Facile', medium: 'Moyen', hard: 'Difficile' },
++    whatsApp: 'Partager sur WhatsApp',
++    copy: 'Copier le résultat',
++    copied: 'Copié',
++    copyByHand: 'Sélectionné, copie-le',
++    recordTitle: 'Ton bilan',
++    recordNote: 'Si tu sautes un jour, tu ne perds rien.',
++  },
++
++  ar: {
++    play: 'العب',
++    resume: 'تابع',
++    view: 'عرض',
++
++    close: 'إغلاق',
++    practice: 'تمرين',
++    levels: { easy: 'سهل', medium: 'متوسط', hard: 'صعب' },
++    whatsApp: 'المشاركة على واتساب',
++    copy: 'نسخ النتيجة',
++    copied: 'تم النسخ',
++    copyByHand: 'حُدّد النص، انسخه الآن',
++    recordTitle: 'سجلّك',
++    recordNote: 'إن فاتك يوم فلن تخسر شيئًا.',
++  },
++}
+diff --git a/src/i18n/selectXiStrings.js b/src/i18n/selectXiStrings.js
+index bb61e13..4a4f094 100644
+--- a/src/i18n/selectXiStrings.js
++++ b/src/i18n/selectXiStrings.js
+@@ -1,20 +1,40 @@
+ /**
+- * Select XI's words: the screen around the game, what each SQL keyword does,
+- * and what each kind of query teaches (src/lib/selectXiQueries.js draws them).
++ * What only Select XI says, in English, French and Arabic: the screen around
++ * the game, what each SQL keyword does, and what each kind of query teaches
++ * (src/lib/selectXiQueries.js makes them). translations.js serves it as
++ * `t.selectXi`, and what it shares with Clean Sheet as `t.games`.
+  *
+  * `backticks` mark SQL, and column or table names, which stay English and left
+- * to right in every language. The game's name stays as it is too.
++ * to right in every language. The game keeps its name everywhere too.
++ *
++ * The players' names are women's and men's alike, and nothing says which. So no
++ * French or Arabic sentence about a player may take a gender from the name.
+  */
+ const players = (n) => (n === 1 ? '1 player' : `${n} players`)
+ const nth = (n) => `${n}${['th', 'st', 'nd', 'rd'][n] ?? 'th'}`
+ 
++const frCount = (n, one, many) => `${n} ${n < 2 ? one : many}`
++const frPlayers = (n) => frCount(n, 'joueur', 'joueurs')
++
++/** A left-to-right run in an Arabic sentence: cleanSheetStrings.js says why. */
++const ltr = (text) => `\u2066${text}\u2069`
++const arPlayers = (n) => (n === 1 ? 'لاعبًا واحدًا' : n === 2 ? 'لاعبَين اثنين' : `${n} لاعبين`)
++const arRows = (k) => (k === 1 ? 'صف' : k === 2 ? 'صفّين' : `${k} صفوف`)
++const arSubs = (n) => (n === 1 ? 'تبديل واحد' : 'تبديلين')
++const arLetter = (letter) => `الحرف ${ltr(letter)}`
++const arList = (list) => list.map(ltr).join('، ')
++
+ export const selectXiStrings = {
+   en: {
++    // The status card's row
++    invite: 'Answer today’s 3 SQL queries',
++    soFar: (called) => `${called} of 11 in the team so far`,
++    doneFull: 'You picked a full XI today',
++    done: (called) => `${called} of 11 in the team today`,
++
++    // The game
+     intro: 'You’re the database. Call up the players each query returns.',
+     team: (n) => `Team ${n}`,
+-    levels: { easy: 'Easy', medium: 'Medium', hard: 'Hard' },
+-    practice: 'Practice',
+-    close: 'Close',
+     lines: { defenders: 'Defenders', midfielders: 'Midfielders', forwards: 'Forwards' },
+     query: (i) => `Query ${i} of 3`,
+     returns: (n) => `returns ${players(n)}`,
+@@ -22,7 +42,7 @@ export const selectXiStrings = {
+     calledUp: (n) => `${n} of 11 in the team`,
+ 
+     // The bar at the foot of the screen
+-    subsLeft: (n) => (n === 0 ? 'No subs left' : n === 1 ? '1 sub left' : `${n} subs left`),
++    subsLeft: (n) => (n === 1 ? '1 sub left' : `${n} subs left`),
+     pick: (n) => `Pick ${players(n)}`,
+     more: (n) => `Pick ${n} more`,
+     untick: (n) => `Untick ${n}`,
+@@ -41,8 +61,8 @@ export const selectXiStrings = {
+     // How a row was checked
+     truth: { true: 'true', false: 'false', null: 'unknown' },
+     place: (n, columns) => `${nth(n)} by ${columns.map((col) => `\`${col}\``).join(', then ')}`,
+-    pastLimit: 'past the `LIMIT`',
+-    skipped: 'skipped by `OFFSET`',
++    pastLimit: (place) => `${place}, past the \`LIMIT\``,
++    skipped: (place) => `${place}, skipped by \`OFFSET\``,
+     inClubs: (club, country) => `\`${club}\` is in \`clubs\`: ${country}`,
+     notInClubs: (club) => `\`${club}\` has no match in \`clubs\``,
+     showChecks: 'Show how every row was checked',
+@@ -54,10 +74,6 @@ export const selectXiStrings = {
+     endClean: 'A full XI, and no subs used!',
+     endFull: (subs) => `A full XI, with ${subs === 1 ? 'one sub' : 'two subs'} used`,
+     endShort: (called) => `Full time: ${called} of 11 in the team`,
+-    whatsApp: 'Share on WhatsApp',
+-    copy: 'Copy result',
+-    copied: 'Copied',
+-    copyByHand: 'Selected, now copy it',
+     shareClean: 'A full XI and no subs used!',
+     shareFull: (subs) => `A full XI, ${subs === 1 ? '1 sub' : `${subs} subs`} used`,
+     shareShort: (called) => `${called} of 11 in the team`,
+@@ -73,8 +89,6 @@ export const selectXiStrings = {
+ 
+     practiceTitle: 'Practice matches',
+     practiceNote: 'Fresh queries every time. They don’t change your record.',
+-    recordTitle: 'Your record',
+-    recordNote: 'Miss a day and you lose nothing.',
+     record: { played: 'Teams picked', full: 'Full XIs', called: 'Players called up' },
+     foot: 'The daily queries are easiest on Monday and hardest on Sunday. The players, clubs and numbers are made up.',
+ 
+@@ -165,4 +179,313 @@ export const selectXiStrings = {
+         `${a} and ${b} have the same \`${first}\`, so \`${second}\` decides, and the smaller number goes first.`,
+     },
+   },
++
++  fr: {
++    invite: 'Les 3 requêtes SQL du jour',
++    soFar: (called) => `Déjà ${called} sur 11 dans l’équipe`,
++    doneFull: 'Équipe du jour au complet\u202f!',
++    done: (called) => `Équipe du jour\u00a0: ${called} sur 11`,
++
++    intro: 'Tu es la base de données. Sélectionne les joueurs que chaque requête renvoie.',
++    team: (n) => `Équipe ${n}`,
++    lines: { defenders: 'Défenseurs', midfielders: 'Milieux', forwards: 'Attaquants' },
++    query: (i) => `Requête ${i} sur 3`,
++    returns: (n) => `renvoie ${frPlayers(n)}`,
++    hint: 'Touche un mot souligné pour savoir ce qu’il fait.',
++    calledUp: (n) => `${n} sur 11 dans l’équipe`,
++
++    subsLeft: (n) => frCount(n, 'changement', 'changements'),
++    pick: (n) => `Choisis ${frPlayers(n)}`,
++    more: (n) => `Encore ${frPlayers(n)}`,
++    untick: (n) => `Décoche ${frPlayers(n)}`,
++    call: (n) => (n === 1 ? 'Sélectionner ce joueur' : `Sélectionner ces ${n} joueurs`),
++    notQuite: 'Pas tout à fait',
++    rightOf: (right, picked) =>
++      right === 0
++        ? picked === 1 ? 'La requête ne renvoie pas ce joueur.' : 'La requête ne renvoie aucun de ces joueurs.'
++        : `La requête ne renvoie que ${right} de ces ${picked} joueurs.`,
++    usedSub: 'Ça te coûte un changement.',
++    set: {
++      defenders: 'Ta défense est prête\u202f!',
++      midfielders: 'Ton milieu est prêt\u202f!',
++      forwards: 'Ton attaque est prête\u202f!',
++    },
++    outOfSubs: 'Tu n’as plus de changement',
++    next: { midfielders: 'Suite\u00a0: les milieux', forwards: 'Suite\u00a0: les attaquants' },
++    seeTeam: 'Voir ton équipe',
++
++    truth: { true: 'vrai', false: 'faux', null: 'inconnu' },
++    place: (n, columns) => `${n === 1 ? '1re' : `${n}e`} place selon ${columns.map((col) => `\`${col}\``).join(', puis ')}`,
++    pastLimit: (place) => `${place}, au-delà du \`LIMIT\``,
++    skipped: (place) => `${place}, sautée par \`OFFSET\``,
++    inClubs: (club, country) => `\`${club}\` est dans \`clubs\`\u00a0: ${country}`,
++    notInClubs: (club) => `\`${club}\` n’a pas de correspondance dans \`clubs\``,
++    showChecks: 'Voir le détail de chaque ligne',
++    hideChecks: 'Masquer le détail',
++    state: { in: 'dans l’équipe', out: 'pas dans le résultat', missed: 'dans le résultat, mais pas dans l’équipe' },
++
++    endClean: 'Équipe au complet, sans aucun changement\u202f!',
++    endFull: (subs) => `Équipe au complet, avec ${subs === 1 ? 'un changement' : 'deux changements'}`,
++    endShort: (called) => `Fin du match\u00a0: ${called} sur 11 dans l’équipe`,
++    shareClean: 'Équipe au complet, sans aucun changement\u202f!',
++    shareFull: (subs) => `Équipe au complet, ${frCount(subs, 'changement', 'changements')}`,
++    shareShort: (called) => `${called} sur 11 dans l’équipe`,
++    tomorrow: 'Tout le monde a ces trois mêmes requêtes aujourd’hui. Les prochaines arrivent à minuit.',
++    another: 'Un autre match',
++    today: 'Équipe du jour',
++    lookBack: 'Ce que faisaient les requêtes du jour',
++    lookBackPractice: 'Ce que faisaient les requêtes',
++    ofPlaces: (n, places) => `${n} sur ${places}`,
++    seeQuery: 'Voir la requête',
++    yourTeam: (names) => `Ton équipe\u00a0: ${names}`,
++    keeper: 'Gardien',
++
++    practiceTitle: 'Matchs d’entraînement',
++    practiceNote: 'De nouvelles requêtes à chaque fois. Elles ne changent pas ton bilan.',
++    record: { played: 'Équipes jouées', full: 'Équipes au complet', called: 'Joueurs sélectionnés' },
++    foot: 'Les requêtes du jour sont les plus faciles le lundi et les plus difficiles le dimanche. Les joueurs, les clubs et les chiffres sont inventés.',
++
++    words: {
++      SELECT: '`SELECT` dit quelles colonnes montrer. Ici, le nom des joueurs.',
++      FROM: '`FROM` dit quelle table lire.',
++      WHERE: '`WHERE` ne garde que les lignes qui remplissent la condition qui suit.',
++      '=': '`=` veut dire égal à.',
++      '<>': '`<>` veut dire différent de.',
++      '>': '`>` veut dire supérieur à.',
++      '>=': '`>=` veut dire supérieur ou égal à.',
++      '<': '`<` veut dire inférieur à.',
++      '<=': '`<=` veut dire inférieur ou égal à.',
++      BETWEEN: '`BETWEEN` accepte les valeurs qui vont du premier nombre au second.',
++      'NOT BETWEEN': '`NOT BETWEEN` accepte les valeurs en dehors de ces deux nombres.',
++      IN: '`IN` accepte les valeurs de la liste entre parenthèses.',
++      'NOT IN': '`NOT IN` accepte les valeurs absentes de la liste entre parenthèses.',
++      LIKE: '`LIKE` compare un texte à un modèle. `%` remplace n’importe quelles lettres, ou aucune, et `_` exactement une.',
++      'IS NULL': '`IS NULL` est vrai quand la valeur manque.',
++      'IS NOT NULL': '`IS NOT NULL` est vrai quand il y a une valeur.',
++      AND: '`AND`\u00a0: les deux côtés doivent être vrais.',
++      OR: '`OR`\u00a0: il suffit qu’un des deux côtés soit vrai.',
++      NOT: '`NOT` change le vrai en faux, et le faux en vrai.',
++      'ORDER BY': '`ORDER BY` trie les lignes selon une colonne, de la plus petite valeur à la plus grande.',
++      DESC: '`DESC` inverse le tri\u00a0: la plus grande valeur d’abord.',
++      LIMIT: '`LIMIT` ne garde que ce nombre de lignes, en partant du haut.',
++      OFFSET: '`OFFSET` saute d’abord ce nombre de lignes.',
++      JOIN: '`JOIN` met chaque ligne à côté de celle qui lui correspond dans une autre table.',
++      'LEFT JOIN': '`LEFT JOIN` fait comme `JOIN`, mais garde aussi les lignes sans correspondance.',
++      ON: '`ON` dit quelles colonnes doivent correspondre.',
++      'GROUP BY': '`GROUP BY` réunit en un groupe les lignes qui ont la même valeur.',
++      HAVING: '`HAVING` ne garde que les groupes qui remplissent la condition qui suit.',
++      'COUNT(*)': '`COUNT(*)` est le nombre de lignes d’un groupe.',
++    },
++
++    lessons: {
++      orEqual: ({ op, value, name }) =>
++        `\`${op}\` inclut le nombre lui-même, donc ${name}, avec exactement ${value}, est dans le résultat.`,
++      strict: ({ op, value, name }) =>
++        `\`${op}\` exclut le nombre lui-même, donc ${name}, avec exactement ${value}, n’est pas dans le résultat.`,
++      equals: ({ value }) =>
++        `\`=\` garde les lignes qui correspondent exactement. Le texte se met entre apostrophes\u00a0: \`'${value}'\`.`,
++      notEqual: ({ value }) =>
++        `\`<>\` veut dire «\u00a0différent de\u00a0»\u00a0: tout est gardé, sauf \`'${value}'\`. Beaucoup de bases de données acceptent aussi \`!=\`.`,
++      between: ({ from, to }) => `\`BETWEEN\` inclut les deux bornes, donc ${from} et ${to} comptent aussi.`,
++      inList: ({ a, b }) => `\`IN\` est une façon courte d’écrire «\u00a0\`'${a}'\` ou \`'${b}'\`\u00a0».`,
++      startsWith: ({ letter }) =>
++        `\`%\` remplace n’importe quelles lettres, ou aucune. Rien ne précède le ${letter} dans \`'${letter}%'\`, donc le nom doit commencer par ${letter}.`,
++      largest: ({ k }) =>
++        `\`DESC\` met le plus grand nombre en premier, et \`LIMIT ${k}\` garde les ${k} premières lignes.`,
++      smallest: ({ k }) =>
++        `Sans \`DESC\`, le plus petit nombre vient en premier. \`LIMIT ${k}\` garde ensuite les ${k} premières lignes.`,
++      and: () => '`AND` exige que les deux conditions soient vraies. Une seule ne suffit pas.',
++      or: () => 'Avec `OR`, il suffit qu’une des conditions soit vraie. Les deux à la fois, ça marche aussi.',
++      isNull: ({ op }) =>
++        op === 'IS NULL'
++          ? '`NULL` veut dire que la valeur manque. Seul `IS NULL` la trouve\u00a0: `= NULL` ne correspond jamais à rien.'
++          : '`NULL` veut dire que la valeur manque. `IS NOT NULL` garde les lignes qui en ont une.',
++      nullNotEqual: ({ name, col, value }) =>
++        `Pour ${name}, \`${col}\` est \`NULL\`, donc inconnu. SQL ne peut pas dire que c’est différent de \`'${value}'\`, et laisse ${name} de côté.`,
++      nullCompare: ({ name, col }) =>
++        `Pour ${name}, \`${col}\` est \`NULL\`, donc inconnu. Ce n’est jamais ni plus ni moins qu’un nombre, et SQL laisse ${name} de côté.`,
++      notIn: ({ name, col }) =>
++        `Pour ${name}, \`${col}\` est \`NULL\`, donc inconnu. SQL ne peut pas être sûr que ce n’est pas dans la liste, et laisse ${name} de côté.`,
++      pattern: ({ shape, letter }) =>
++        ({
++          ends: `Rien ne suit le ${letter} dans \`'%${letter}'\`, donc le nom doit finir par ${letter}.`,
++          second: `\`_\` remplace exactement une lettre, donc \`'_${letter}%'\` veut un ${letter} en deuxième position.`,
++          has: `Avec \`%\` des deux côtés, le ${letter} peut être n’importe où dans le nom.`,
++        })[shape],
++      filterFirst: ({ k }) =>
++        `\`WHERE\` agit en premier, puis \`ORDER BY\`, puis \`LIMIT\`. Les ${k} premiers sont donc pris seulement parmi les joueurs que \`WHERE\` a gardés.`,
++      notBetween: ({ from, to }) =>
++        `\`BETWEEN\` inclut les deux bornes, donc \`NOT BETWEEN\` les exclut\u00a0: ni ${from} ni ${to} ne sont gardés.`,
++      andFirst: () => '`AND` est calculé avant `OR`, comme × passe avant +. Des parenthèses changeraient la réponse.',
++      brackets: () =>
++        'Les parenthèses sont calculées en premier. Sans elles, `AND` passerait avant `OR`, et la réponse changerait.',
++      notEither: () => '`NOT` inverse toute la parenthèse, donc les deux conditions doivent être fausses.',
++      join: ({ name }) =>
++        `\`JOIN\` ne garde que les lignes qui ont une correspondance dans les deux tables. Le club où joue ${name} manque dans \`clubs\`, donc SQL laisse ${name} de côté.`,
++      noMatch: () =>
++        '`LEFT JOIN` garde tous les joueurs, avec `NULL` là où `clubs` n’a pas de correspondance. `IS NULL` trouve alors exactement ces joueurs.',
++      thanPlayer: ({ name, col, value, op }) =>
++        `La requête entre parenthèses donne d’abord ${value}, la valeur de \`${col}\` pour ${name}. Or ${value} n’est pas ${op === '>' ? 'supérieur' : 'inférieur'} à ${value}, donc SQL laisse ${name} de côté.`,
++      inQuery: ({ list }) =>
++        `La requête entre parenthèses donne d’abord une liste de clubs\u00a0: ${list.join(', ')}. Les joueurs de ces clubs sont gardés.`,
++      having: ({ least, list }) =>
++        `\`GROUP BY\` regroupe les joueurs d’un même club. \`HAVING\` garde les clubs qui en ont ${least} ou plus\u00a0: ${list.join(', ')}.`,
++      offset: ({ offset, k }) =>
++        `\`OFFSET ${offset}\` saute ${offset === 1 ? 'la première ligne' : `les ${offset} premières lignes`}. \`LIMIT ${k}\` garde ensuite les ${k} suivantes.`,
++      tieBreak: ({ a, b, first, second }) =>
++        `${a} et ${b} ont le même \`${first}\`, donc c’est \`${second}\` qui décide, et le plus petit nombre passe devant.`,
++    },
++  },
++
++  ar: {
++    invite: `أجب عن استعلامات ${ltr('SQL')} الثلاثة اليوم`,
++    soFar: (called) => `${called} من 11 في الفريق حتى الآن`,
++    doneFull: 'اكتمل فريقك اليوم',
++    done: (called) => `${called} من 11 في الفريق اليوم`,
++
++    intro: 'أنت قاعدة البيانات. استدعِ اللاعبين الذين يُرجعهم كل استعلام.',
++    team: (n) => `الفريق ${n}`,
++    lines: { defenders: 'المدافعون', midfielders: 'لاعبو الوسط', forwards: 'المهاجمون' },
++    query: (i) => `الاستعلام ${i} من 3`,
++    returns: (n) => `يُرجع ${arPlayers(n)}`,
++    hint: 'اضغط على كلمة تحتها خط لتعرف ما تفعله.',
++    calledUp: (n) => `${n} من 11 في الفريق`,
++
++    subsLeft: (n) => (n === 1 ? 'بقي تبديل واحد' : n === 2 ? 'بقي تبديلان' : `بقيت ${n} تبديلات`),
++    pick: (n) => `اختر ${arPlayers(n)}`,
++    more: (n) => (n === 1 ? 'اختر لاعبًا آخر' : n === 2 ? 'اختر لاعبَين آخرَين' : `اختر ${n} لاعبين آخرين`),
++    untick: (n) => `ألغِ اختيار ${n === 1 ? 'لاعب واحد' : n === 2 ? 'لاعبَين اثنين' : `${n} لاعبين`}`,
++    call: (n) =>
++      n === 1 ? 'استدعِ هذا اللاعب' : n === 2 ? 'استدعِ هذين اللاعبَين' : `استدعِ اللاعبين الـ${n}`,
++    notQuite: 'ليس تمامًا',
++    rightOf: (right, picked) =>
++      right === 0
++        ? picked === 1 ? 'الاستعلام لا يُرجع هذا اللاعب.' : 'الاستعلام لا يُرجع أيًّا من هؤلاء اللاعبين.'
++        : `الاستعلام يُرجع ${right} فقط من أصل ${picked}.`,
++    usedSub: 'كلّفك ذلك تبديلًا.',
++    set: { defenders: 'خط دفاعك جاهز!', midfielders: 'خط وسطك جاهز!', forwards: 'خط هجومك جاهز!' },
++    outOfSubs: 'نفدت تبديلاتك',
++    next: { midfielders: 'التالي: لاعبو الوسط', forwards: 'التالي: المهاجمون' },
++    seeTeam: 'شاهد فريقك',
++
++    truth: { true: 'صحيح', false: 'خطأ', null: 'غير معروف' },
++    place: (n, columns) =>
++      `المركز ${['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس', 'السابع'][n - 1]} حسب ${columns.map((col) => `\`${col}\``).join('، ثم ')}`,
++    pastLimit: (place) => `${place}، خارج حدّ \`LIMIT\``,
++    skipped: (place) => `${place}، تخطّته \`OFFSET\``,
++    inClubs: (club, country) => `\`${club}\` موجود في \`clubs\`: ${ltr(country)}`,
++    notInClubs: (club) => `\`${club}\` بلا مطابق في \`clubs\``,
++    showChecks: 'اعرض كيف فُحص كل صف',
++    hideChecks: 'أخفِ الفحص',
++    state: { in: 'في الفريق', out: 'خارج النتيجة', missed: 'ضمن النتيجة، لكن ليس في الفريق' },
++
++    endClean: 'فريق مكتمل، وبلا أي تبديل!',
++    endFull: (subs) => `فريق مكتمل، مع ${arSubs(subs)}`,
++    endShort: (called) => `انتهت المباراة: ${called} من 11 في الفريق`,
++    shareClean: 'فريق مكتمل، وبلا أي تبديل!',
++    shareFull: (subs) => `فريق مكتمل، مع ${arSubs(subs)}`,
++    shareShort: (called) => `${called} من 11 في الفريق`,
++    tomorrow: 'الجميع يحصل على الاستعلامات الثلاثة نفسها اليوم. تصدر استعلامات جديدة عند منتصف الليل.',
++    another: 'مباراة أخرى',
++    today: 'فريق اليوم',
++    lookBack: 'ماذا فعلت استعلامات اليوم',
++    lookBackPractice: 'ماذا فعلت الاستعلامات',
++    ofPlaces: (n, places) => `${n} من ${places}`,
++    seeQuery: 'اعرض الاستعلام',
++    yourTeam: (names) => `فريقك: ${names}`,
++    keeper: 'الحارس',
++
++    practiceTitle: 'مباريات للتمرين',
++    practiceNote: 'استعلامات جديدة في كل مرة، ولا تغيّر سجلّك.',
++    record: { played: 'فرق لعبتها', full: 'فرق مكتملة', called: 'لاعبون استدعيتهم' },
++    foot: 'أسهل الاستعلامات يوم الاثنين وأصعبها يوم الأحد. اللاعبون والأندية والأرقام من الخيال.',
++
++    words: {
++      SELECT: '`SELECT` تحدّد الأعمدة التي تُعرض. هنا أسماء اللاعبين.',
++      FROM: '`FROM` تحدّد الجدول الذي نقرأ منه.',
++      WHERE: '`WHERE` تُبقي فقط الصفوف التي تحقّق الشرط المكتوب بعدها.',
++      '=': '`=` تعني: يساوي.',
++      '<>': '`<>` تعني: لا يساوي.',
++      '>': '`>` تعني: أكبر من.',
++      '>=': '`>=` تعني: أكبر من أو يساوي.',
++      '<': '`<` تعني: أصغر من.',
++      '<=': '`<=` تعني: أصغر من أو يساوي.',
++      BETWEEN: '`BETWEEN` تقبل القيم من الرقم الأول إلى الثاني.',
++      'NOT BETWEEN': '`NOT BETWEEN` تقبل القيم خارج هذين الرقمين.',
++      IN: '`IN` تقبل القيم الموجودة في القائمة التي بين القوسين.',
++      'NOT IN': '`NOT IN` تقبل القيم غير الموجودة في القائمة التي بين القوسين.',
++      LIKE: '`LIKE` تقارن النص بنمط. `%` تعني أي حروف، أو لا شيء، و`_` تعني حرفًا واحدًا بالضبط.',
++      'IS NULL': '`IS NULL` صحيحة عندما تكون القيمة مفقودة.',
++      'IS NOT NULL': '`IS NOT NULL` صحيحة عندما توجد قيمة.',
++      AND: '`AND`: يجب أن يكون الطرفان صحيحين.',
++      OR: '`OR`: يكفي أن يكون أحد الطرفين صحيحًا.',
++      NOT: '`NOT` تحوّل الصحيح إلى خطأ، والخطأ إلى صحيح.',
++      'ORDER BY': '`ORDER BY` ترتّب الصفوف حسب عمود، من الأصغر إلى الأكبر.',
++      DESC: '`DESC` تعكس الترتيب: الأكبر أولًا.',
++      LIMIT: '`LIMIT` تُبقي هذا العدد من الصفوف فقط، من الأعلى.',
++      OFFSET: '`OFFSET` تتخطّى أولًا هذا العدد من الصفوف.',
++      JOIN: '`JOIN` تضع كل صف بجانب ما يطابقه في جدول آخر.',
++      'LEFT JOIN': '`LEFT JOIN` مثل `JOIN`، لكنها تُبقي أيضًا الصفوف التي لا مطابق لها.',
++      ON: '`ON` تحدّد الأعمدة التي يجب أن تتطابق.',
++      'GROUP BY': '`GROUP BY` تجمع الصفوف ذات القيمة نفسها في مجموعة واحدة.',
++      HAVING: '`HAVING` تُبقي فقط المجموعات التي تحقّق الشرط المكتوب بعدها.',
++      'COUNT(*)': '`COUNT(*)` هي عدد الصفوف في المجموعة.',
++    },
++
++    lessons: {
++      orEqual: ({ op, value, name }) =>
++        `\`${op}\` تشمل الرقم نفسه، لذلك ${ltr(name)}، بقيمة ${value} بالضبط، ضمن النتيجة.`,
++      strict: ({ op, value, name }) =>
++        `\`${op}\` لا تشمل الرقم نفسه، لذلك ${ltr(name)}، بقيمة ${value} بالضبط، خارج النتيجة.`,
++      equals: ({ value }) =>
++        `\`=\` تُبقي الصفوف المطابقة تمامًا. يُكتب النص بين علامتَي اقتباس مفردتين: \`'${value}'\`.`,
++      notEqual: ({ value }) =>
++        `\`<>\` تعني «لا يساوي»، فكل قيمة غير \`'${value}'\` ضمن النتيجة. كثير من قواعد البيانات تقبل \`!=\` أيضًا.`,
++      between: ({ from, to }) => `\`BETWEEN\` تشمل الطرفين، أي أن ${from} و${to} ضمن النتيجة أيضًا.`,
++      inList: ({ a, b }) => `\`IN\` طريقة مختصرة لكتابة «\`'${a}'\` أو \`'${b}'\`».`,
++      startsWith: ({ letter }) =>
++        `\`%\` تعني أي حروف، أو لا شيء. لا شيء يسبق ${arLetter(letter)} في \`'${letter}%'\`، فيجب أن يبدأ الاسم به.`,
++      largest: ({ k }) => `\`DESC\` تضع أكبر رقم أولًا، و\`LIMIT ${k}\` تُبقي أول ${arRows(k)}.`,
++      smallest: ({ k }) => `من دون \`DESC\` يأتي أصغر رقم أولًا. ثم تُبقي \`LIMIT ${k}\` أول ${arRows(k)}.`,
++      and: () => '`AND` تتطلّب أن يكون الشرطان صحيحين معًا. شرط واحد لا يكفي.',
++      or: () => '`OR` يكفيها أن يكون أحد الشرطين صحيحًا. ولا بأس إن كان كلاهما صحيحًا.',
++      isNull: ({ op }) =>
++        op === 'IS NULL'
++          ? '`NULL` تعني أن القيمة مفقودة. لا يجدها إلا `IS NULL`، أما `= NULL` فلا تطابق شيئًا أبدًا.'
++          : '`NULL` تعني أن القيمة مفقودة. `IS NOT NULL` تُبقي الصفوف التي فيها قيمة.',
++      nullNotEqual: ({ name, col, value }) =>
++        `قيمة \`${col}\` لدى ${ltr(name)} هي \`NULL\`، أي غير معروفة. لا تستطيع ${ltr('SQL')} أن تقول إنها تختلف عن \`'${value}'\`، فتترك ${ltr(name)} خارج النتيجة.`,
++      nullCompare: ({ name, col }) =>
++        `قيمة \`${col}\` لدى ${ltr(name)} هي \`NULL\`، أي غير معروفة. ليست أكبر ولا أصغر من أي رقم، لذلك ${ltr(name)} خارج النتيجة.`,
++      notIn: ({ name, col }) =>
++        `قيمة \`${col}\` لدى ${ltr(name)} هي \`NULL\`، أي غير معروفة. لا تستطيع ${ltr('SQL')} أن تتأكد أنها ليست في القائمة، فتترك ${ltr(name)} خارج النتيجة.`,
++      pattern: ({ shape, letter }) =>
++        ({
++          ends: `لا شيء يأتي بعد ${arLetter(letter)} في \`'%${letter}'\`، فيجب أن ينتهي الاسم به.`,
++          second: `\`_\` تعني حرفًا واحدًا بالضبط، لذلك تتطلّب \`'_${letter}%'\` ${arLetter(letter)} في الموضع الثاني.`,
++          has: `مع \`%\` على الجانبين، يمكن أن يكون ${arLetter(letter)} في أي مكان من الاسم.`,
++        })[shape],
++      filterFirst: ({ k }) =>
++        `تعمل \`WHERE\` أولًا، ثم \`ORDER BY\`، ثم \`LIMIT\`. لذلك يُؤخذ أول ${k === 2 ? 'لاعبَين' : `${k} لاعبين`} من الذين أبقتهم \`WHERE\` فقط.`,
++      notBetween: ({ from, to }) =>
++        `\`BETWEEN\` تشمل الطرفين، لذلك تستبعدهما \`NOT BETWEEN\`: ${from} و${to} خارج النتيجة.`,
++      andFirst: () => 'تُحسب `AND` قبل `OR`، كما يأتي الضرب قبل الجمع. لو وُضعت أقواس لتغيّر الجواب.',
++      brackets: () => 'يُحسب ما بين القوسين أولًا. من دونهما تُحسب `AND` قبل `OR`، فيتغيّر الجواب.',
++      notEither: () => '`NOT` تعكس كل ما بين القوسين، فيجب أن يكون الشرطان خطأ معًا.',
++      join: ({ name }) =>
++        `\`JOIN\` تُبقي فقط الصفوف التي لها مطابق في الجدولين. نادي ${ltr(name)} ليس في \`clubs\`، لذلك ${ltr(name)} خارج النتيجة.`,
++      noMatch: () =>
++        '`LEFT JOIN` تُبقي كل اللاعبين، وتضع `NULL` حيث لا مطابق في `clubs`. ثم تجد `IS NULL` هؤلاء اللاعبين بالضبط.',
++      thanPlayer: ({ name, col, value, op }) =>
++        `يعمل الاستعلام الذي بين القوسين أولًا ويعطي ${value}، وهي قيمة \`${col}\` لدى ${ltr(name)}. لا رقم ${op === '>' ? 'أكبر' : 'أصغر'} من نفسه، لذلك ${ltr(name)} خارج النتيجة.`,
++      inQuery: ({ list }) =>
++        `يعمل الاستعلام الذي بين القوسين أولًا ويعطي قائمة أندية: ${arList(list)}. لاعبو هذه الأندية ضمن النتيجة.`,
++      having: ({ least, list }) =>
++        `\`GROUP BY\` تجمع لاعبي كل نادٍ معًا. ثم تُبقي \`HAVING\` الأندية التي فيها ${least === 2 ? 'لاعبان' : `${least} لاعبين`} أو أكثر: ${arList(list)}.`,
++      offset: ({ offset, k }) =>
++        `\`OFFSET ${offset}\` تتخطّى أول ${arRows(offset)}. ثم تُبقي \`LIMIT ${k}\` ${k === 2 ? 'الصفّين التاليين' : `الصفوف الـ${k} التالية`}.`,
++      tieBreak: ({ a, b, first, second }) =>
++        `لدى ${ltr(a)} و${ltr(b)} قيمة \`${first}\` نفسها، فتحسم \`${second}\` الترتيب، والرقم الأصغر أولًا.`,
++    },
++  },
+ }
+diff --git a/src/i18n/selectXiStrings.test.js b/src/i18n/selectXiStrings.test.js
+new file mode 100644
+index 0000000..eb29214
+--- /dev/null
++++ b/src/i18n/selectXiStrings.test.js
+@@ -0,0 +1,109 @@
++import { describe, it, expect } from 'vitest'
++
++import { gameStrings } from './gameStrings'
++import { selectXiStrings } from './selectXiStrings'
++import { KEYWORDS, teamFor } from '../lib/selectXi'
++import { KINDS, LEVELS, practiceTeam, why } from '../lib/selectXiQueries'
++
++/*
++  Select XI's lessons are put together from the values of a query nobody has
++  seen, in three languages, and they are what a learner learns from. So this
++  reads every one that four years of daily teams and three thousand practice
++  matches produce. That they are true is tested beside the queries.
++*/
++
++const langs = Object.keys(selectXiStrings)
++const { en, fr, ar } = selectXiStrings
++const rounds = [
++  ...Array.from({ length: 365 * 4 }, (_, i) => teamFor(i + 1)),
++  ...LEVELS.flatMap((level) => Array.from({ length: 1000 }, (_, i) => practiceTeam(i * 53, level))),
++].flatMap((team) => team.rounds)
++/** As it is read: without the marks around SQL, or those that only set direction. */
++const plain = (text) => text.replace(/[`\u2066\u2069]/g, '')
++/** Whole, with nothing missing from it, and its SQL marks in pairs. */
++const whole = (text) => !/undefined|null|NaN|\[object/.test(text) && text.split('`').length % 2 === 1
++
++/** Every leaf of a language's strings, as [path, type]. */
++const shape = (node, path = '') =>
++  Object.entries(node).flatMap(([key, value]) =>
++    typeof value === 'object' ? shape(value, `${path}${key}.`) : [`${path}${key}: ${typeof value}`],
++  )
++/** Every way a row's checks can be put into words. */
++const checksIn = (t) => {
++  const said = new Set()
++  for (const { query, squad } of rounds.slice(0, 4000)) {
++    squad.rows.forEach((_, row) => {
++      for (const { place, by, skipped, club, country, sql, is } of why(query, squad, row).steps) {
++        if (sql) said.add(t.truth[is])
++        else if (place) {
++          const at = t.place(place, by)
++          said.add(skipped ? t.skipped(at) : is ? at : t.pastLimit(at))
++        } else said.add(country ? t.inClubs(`'${club}'`, country) : t.notInClubs(club ? `'${club}'` : 'NULL'))
++      }
++    })
++  }
++  return [...said]
++}
++
++describe('Select XI, in every language', () => {
++  it.each(langs)('has the same strings in %s, and shares the same ones with Clean Sheet', (lang) => {
++    expect(shape(selectXiStrings[lang])).toEqual(shape(en))
++    expect(shape(gameStrings[lang])).toEqual(shape(gameStrings.en))
++  })
++
++  it.each(langs)('says what every keyword does, and what every kind of query teaches, in %s', (lang) => {
++    const { words, lessons } = selectXiStrings[lang]
++    expect(Object.keys(words).sort()).toEqual(KEYWORDS.slice().sort())
++    expect(Object.keys(lessons).sort()).toEqual(KINDS.map(({ id }) => id).sort())
++    // Every one opens with the keyword asked about, so it is plain which word it is on.
++    for (const [word, text] of Object.entries(words)) {
++      expect(text.startsWith(`\`${word}\``), text).toBe(true)
++      expect(whole(text) && text.endsWith('.'), text).toBe(true)
++    }
++  })
++
++  it.each(langs)('teaches every query in full, and briefly enough for the smallest phone, in %s', (lang) => {
++    const wrong = new Set()
++    for (const { kind, say } of rounds) {
++      const text = selectXiStrings[lang].lessons[kind](say)
++      if (!whole(text) || !text.endsWith('.')) wrong.add(`${kind}: ${text}`)
++      if (plain(text).length > 160) wrong.add(`${plain(text).length} characters, ${kind}: ${text}`)
++    }
++    expect([...wrong].slice(0, 10)).toEqual([])
++  })
++
++  it.each(langs)('puts every check of a row into whole words in %s', (lang) => {
++    const said = checksIn(selectXiStrings[lang])
++    expect(said.length).toBeGreaterThan(20)
++    for (const text of said) expect(whole(text), text).toBe(true)
++  })
++
++  it('counts as each language does', () => {
++    expect([1, 2, 3].map(en.pick)).toEqual(['Pick 1 player', 'Pick 2 players', 'Pick 3 players'])
++    expect([1, 2, 3, 4].map((n) => en.place(n, ['goals']))).toEqual([
++      '1st by `goals`',
++      '2nd by `goals`',
++      '3rd by `goals`',
++      '4th by `goals`',
++    ])
++    expect([1, 2].map(fr.more)).toEqual(['Encore 1 joueur', 'Encore 2 joueurs'])
++    expect([1, 3].map(fr.subsLeft)).toEqual(['1 changement', '3 changements'])
++    expect([1, 2].map((n) => fr.place(n, ['goals', 'age']))).toEqual([
++      '1re place selon `goals`, puis `age`',
++      '2e place selon `goals`, puis `age`',
++    ])
++    expect([1, 2, 3].map(ar.subsLeft)).toEqual(['بقي تبديل واحد', 'بقي تبديلان', 'بقيت 3 تبديلات'])
++    expect([1, 2, 3].map(ar.more)).toEqual(['اختر لاعبًا آخر', 'اختر لاعبَين آخرَين', 'اختر 3 لاعبين آخرين'])
++  })
++
++  it('writes Arabic in Western digits, with every Latin run and sign held left to right', () => {
++    // SQL is set as code, which holds itself; what else is Latin needs isolates.
++    const outside = (text) => text.replace(/`[^`]*`/g, '').replace(/\u2066[^\u2069]*\u2069/g, '')
++    const lessons = rounds.map(({ kind, say }) => ar.lessons[kind](say))
++    for (const text of new Set([...lessons, ...Object.values(ar.words), ...checksIn(ar), ar.invite])) {
++      expect(text).not.toMatch(/[٠-٩]/)
++      expect((text.match(/\u2066/g) ?? []).length, text).toBe((text.match(/\u2069/g) ?? []).length)
++      expect(outside(text), text).not.toMatch(/[-=×°<>%_]|[A-Za-z]/)
++    }
++  })
++})
+diff --git a/src/i18n/translations.js b/src/i18n/translations.js
+index a5fdc4a..412710e 100644
+--- a/src/i18n/translations.js
++++ b/src/i18n/translations.js
+@@ -10,6 +10,7 @@
+  * match on the learning platform.
+  */
+ import { cleanSheetStrings } from './cleanSheetStrings'
++import { gameStrings } from './gameStrings'
+ import { selectXiStrings } from './selectXiStrings'
+ 
+ /*
+@@ -368,7 +369,7 @@ export const translations = {
+     // The target already ends in "mode": this read "Switch to Dark mode mode".
+     switchTheme: (target) => `Switch to ${target}`,
+     languageAria: 'Language',
+-    resetConfirm: "Reset your program, name, start date, all checked lessons and your Clean Sheet record? This can't be undone.",
++    resetConfirm: "Reset your program, name, start date, all checked lessons and your game records? This can't be undone.",
+     resetYes: 'Yes, reset',
+     resetButton: 'Reset Profile Data',
+     footerNote: (program) =>
+@@ -489,6 +490,7 @@ export const translations = {
+       'Small Steps, Big Ideas',
+       'Earned, Not Given',
+     ],
++    games: gameStrings.en,
+     cleanSheet: cleanSheetStrings.en,
+     selectXi: selectXiStrings.en,
+   },
+@@ -687,7 +689,7 @@ export const translations = {
+     switchTheme: (target) => `Passer en ${target}`,
+     languageAria: 'Langue',
+     resetConfirm:
+-      'Réinitialiser le programme, le nom, la date de début, toutes les leçons cochées et ton bilan Clean Sheet ? Action irréversible.',
++      'Réinitialiser le programme, le nom, la date de début, toutes les leçons cochées et tes bilans de jeu ? Action irréversible.',
+     resetYes: 'Oui, réinitialiser',
+     resetButton: 'Réinitialiser mes données',
+     footerNote: (program) =>
+@@ -786,7 +788,9 @@ export const translations = {
+       'Petits pas, grandes idées',
+       'Ça se mérite',
+     ],
++    games: gameStrings.fr,
+     cleanSheet: cleanSheetStrings.fr,
++    selectXi: selectXiStrings.fr,
+   },
+ 
+   ar: {
+@@ -997,7 +1001,7 @@ export const translations = {
+     darkMode: 'الوضع الداكن',
+     switchTheme: (target) => `التبديل إلى ${target}`,
+     languageAria: 'اللغة',
+-    resetConfirm: 'إعادة تعيين البرنامج والاسم وتاريخ البداية وكل الدروس المكتملة وسجلّك في Clean Sheet؟ لا يمكن التراجع.',
++    resetConfirm: 'إعادة تعيين البرنامج والاسم وتاريخ البداية وكل الدروس المكتملة وسجلّك في الألعاب؟ لا يمكن التراجع.',
+     resetYes: 'نعم، أعد التعيين',
+     resetButton: 'إعادة تعيين بياناتي',
+     footerNote: (program) =>
+@@ -1095,7 +1099,9 @@ export const translations = {
+       'خطوات صغيرة، أفكار كبيرة',
+       'يُكتسب ولا يُوهب',
+     ],
++    games: gameStrings.ar,
+     cleanSheet: cleanSheetStrings.ar,
++    selectXi: selectXiStrings.ar,
+   },
+ }
+ 
+diff --git a/src/lib/analytics.js b/src/lib/analytics.js
+index 06ad15b..75af090 100644
+--- a/src/lib/analytics.js
++++ b/src/lib/analytics.js
+@@ -96,3 +96,12 @@ export function trackPacingDaily(paceStatus, program = 'da') {
+ export function trackCleanSheet(found) {
+   send(`clean-sheet-found-${found}`, { everyHit: true })
+ }
++
++/**
++ * One finished daily Select XI, named by how many of the eleven are in the team
++ * (`select-xi-7-of-11`; the goalkeeper makes one). Sent as the match ends, so
++ * once for each team, as a Clean Sheet is.
++ */
++export function trackSelectXi(called) {
++  send(`select-xi-${called}-of-11`, { everyHit: true })
++}
+diff --git a/src/lib/analytics.test.js b/src/lib/analytics.test.js
+index 966a403..e666aeb 100644
+--- a/src/lib/analytics.test.js
++++ b/src/lib/analytics.test.js
+@@ -1,6 +1,6 @@
+ // @vitest-environment jsdom
+ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+-import { pacingEvents, trackAppOpen, trackCleanSheet, trackPacingDaily } from './analytics'
++import { pacingEvents, trackAppOpen, trackCleanSheet, trackPacingDaily, trackSelectXi } from './analytics'
+ 
+ /*
+   The daily pacing snapshot. Program, week and pace used to be separate
+@@ -69,13 +69,17 @@ describe('what the first open of a day sends', () => {
+   })
+ })
+ 
+-describe('a finished Clean Sheet', () => {
+-  it('is one event, counted every time, that says how many mistakes were found', () => {
++describe('a finished daily game', () => {
++  it('is one event, counted every time, that says how it went', () => {
+     trackCleanSheet(3)
+     trackCleanSheet(0)
++    trackSelectXi(11)
++    trackSelectXi(1)
+     expect(hits.map((u) => [u.searchParams.get('p'), u.searchParams.get('e'), u.searchParams.get('ns')])).toEqual([
+       ['clean-sheet-found-3', 'true', 'true'],
+       ['clean-sheet-found-0', 'true', 'true'],
++      ['select-xi-11-of-11', 'true', 'true'],
++      ['select-xi-1-of-11', 'true', 'true'],
+     ])
+   })
+ 
+@@ -83,6 +87,7 @@ describe('a finished Clean Sheet', () => {
+     Object.defineProperty(window.navigator, signal, { value: on, configurable: true })
+     try {
+       trackCleanSheet(3)
++      trackSelectXi(11)
+       expect(hits).toHaveLength(0)
+     } finally {
+       delete window.navigator[signal]
+diff --git a/src/lib/selectXi.js b/src/lib/selectXi.js
+index fb732cf..eadbe63 100644
+--- a/src/lib/selectXi.js
++++ b/src/lib/selectXi.js
+@@ -19,6 +19,7 @@ export const SUBS = 3
+ /** The goalkeeper is already in goal, so ten are called up. */
+ export const TEAM = 11
+ 
++/** Team 1 was the day of Clean Sheet 1, so the day's two games share a number. */
+ const { number, day, weekday } = dailyFrom(Date.UTC(2026, 11, 22))
+ export const teamNumber = number
+ export const teamDay = day
+@@ -41,44 +42,42 @@ export function callsOf(saved, n) {
+ }
+ 
+ /**
+- * What the calls add up to. `rounds` has the three queries: how many `places`
+- * each fills, the rows `found` and picked `wrong`ly, and the `subs` it cost.
++ * How a team stands: the players in it, its goalkeeper among them, and the subs
++ * used. `over` once it is `full` or the subs have run out. Read from the calls
++ * alone, so a record never needs the queries that made it.
++ */
++export function scoreOf(calls) {
++  const called = calls.reduce((sum, [picked, wrong]) => sum + sizeOf(picked & ~wrong), 1)
++  const subs = calls.filter(([, wrong]) => wrong).length
++  const full = called >= TEAM
++  return { called: Math.min(called, TEAM), subs, full, over: full || subs >= SUBS }
++}
++
++/**
++ * The same score with each query's part in it. `rounds` has how many `places`
++ * each fills, the rows `found` and picked `wrong`ly, and the `subs` it cost;
+  * `round` is the one being played, 3 once all are done.
+  */
+ export function progressOf(calls, formation) {
+   const rounds = formation.map((places) => ({ places, found: 0, wrong: 0, subs: 0 }))
+   let round = 0
+-  let subs = 0
+   for (const [picked, wrong] of calls) {
+-    if (round === rounds.length || subs === SUBS) break
+     const now = rounds[round]
++    if (!now) break
+     now.found |= picked & ~wrong
+     now.wrong |= wrong
+-    if (wrong) {
+-      now.subs += 1
+-      subs += 1
+-    }
++    now.subs += wrong ? 1 : 0
+     if (sizeOf(now.found) >= now.places) round += 1
+   }
+-  const full = round === rounds.length
+-  return {
+-    rounds,
+-    round,
+-    subs,
+-    full,
+-    over: full || subs === SUBS,
+-    called: rounds.reduce((sum, { found }) => sum + sizeOf(found), 1),
+-  }
++  return { ...scoreOf(calls), rounds, round }
+ }
+ 
+ /** Every finished team added up. One left halfway is not counted for or against. */
+ export function recordOf(saved) {
+   const total = { played: 0, full: 0, called: 0 }
+   for (const n of Object.keys(saved && typeof saved === 'object' ? saved : {})) {
+-    const calls = callsOf(saved, n)
+-    const called = calls.reduce((sum, [picked, wrong]) => sum + sizeOf(picked & ~wrong), 1)
+-    const full = called >= TEAM
+-    if (!full && calls.filter(([, wrong]) => wrong).length < SUBS) continue
++    const { called, full, over } = scoreOf(callsOf(saved, n))
++    if (!over) continue
+     total.played += 1
+     total.full += full ? 1 : 0
+     total.called += called - 1
+@@ -96,7 +95,7 @@ export const SELECT_XI_HASH = '#select-xi'
+  */
+ export function shareText(n, rounds, line) {
+   const rows = rounds.map(({ places, found, subs }) => {
+-    const size = sizeOf(found)
++    const size = Math.min(sizeOf(found), places)
+     return '👕'.repeat(size) + '⬜'.repeat(places - size) + '🔁'.repeat(subs)
+   })
+   return [`Select XI ${n}`, '🧤', ...rows, line, `${APP_URL}${SELECT_XI_HASH}`].join('\n')
+diff --git a/src/lib/selectXi.test.js b/src/lib/selectXi.test.js
+new file mode 100644
+index 0000000..4f0e9ca
+--- /dev/null
++++ b/src/lib/selectXi.test.js
+@@ -0,0 +1,90 @@
++import { describe, it, expect } from 'vitest'
++
++import {
++  SELECT_XI_HASH,
++  callsOf,
++  progressOf,
++  recordOf,
++  scoreOf,
++  setOf,
++  shareText,
++  sizeOf,
++  teamDay,
++  teamFor,
++  teamNumber,
++} from './selectXi'
++import { APP_URL } from './appUrl'
++import { sheetNumber } from './cleanSheet'
++
++/** Every place of a 3-4-3 filled at the first go. */
++const FULL = [[0b0010101, 0], [0b0101011, 0], [0b1000110, 0]]
++/** Three players picked, one of them wrong. */
++const TWO_RIGHT = [0b0000111, 0b0000100]
++/** One player picked, and wrong. */
++const WRONG = [0b0001000, 0b0001000]
++
++describe('the day’s team', () => {
++  it('shares its number with the day’s Clean Sheet, from 22 December 2026', () => {
++    expect(teamNumber(new Date(2026, 11, 22, 0, 5))).toBe(1)
++    expect(teamNumber(new Date(2026, 11, 23, 0, 5))).toBe(2)
++    for (const day of [new Date(2026, 11, 22, 23, 55), new Date(2027, 1, 28, 12), new Date(2020, 0, 1)]) {
++      expect(teamNumber(day)).toBe(sheetNumber(day))
++    }
++    expect(teamDay(1).toISOString().slice(0, 10)).toBe('2026-12-22')
++  })
++})
++
++describe('the score', () => {
++  it('starts with the goalkeeper, and ends at eleven or at the third wrong call', () => {
++    expect(scoreOf([])).toEqual({ called: 1, subs: 0, full: false, over: false })
++    expect(scoreOf([TWO_RIGHT])).toEqual({ called: 3, subs: 1, full: false, over: false })
++    expect(scoreOf(FULL)).toEqual({ called: 11, subs: 0, full: true, over: true })
++    expect(scoreOf([WRONG, TWO_RIGHT, WRONG])).toEqual({ called: 3, subs: 3, full: false, over: true })
++  })
++
++  it('gives each query its own part: a line fills before the next begins', () => {
++    const calls = [TWO_RIGHT, [0b0100000, 0], WRONG, [0b0101011, 0]]
++    const { rounds, round, called, subs, over } = progressOf(calls, [3, 4, 3])
++    expect(rounds).toEqual([
++      { places: 3, found: 0b0100011, wrong: 0b0000100, subs: 1 },
++      { places: 4, found: 0b0101011, wrong: 0b0001000, subs: 1 },
++      { places: 3, found: 0, wrong: 0, subs: 0 },
++    ])
++    expect({ round, called, subs, over }).toEqual({ round: 2, called: 8, subs: 2, over: false })
++    expect(progressOf(FULL, [3, 4, 3]).round).toBe(3)
++  })
++
++  it('adds up finished teams only, and only the players called up', () => {
++    const saved = { 1: FULL, 2: [WRONG, TWO_RIGHT, WRONG], 3: [TWO_RIGHT], 4: [WRONG, ...FULL] }
++    expect(recordOf(saved)).toEqual({ played: 3, full: 2, called: 22 })
++  })
++
++  it('keeps a set of rows as bits', () => {
++    expect(setOf([0, 2, 6])).toBe(0b1000101)
++    expect([0, 0b1000101, 0b1111111].map(sizeOf)).toEqual([0, 3, 7])
++  })
++
++  it.each([null, undefined, 'x', 7, [], { 1: 'x', 2: [null, 4, [1], [1, 'a'], [1, 2, 3]] }])(
++    'reads a corrupt record as an empty one: %j',
++    (bad) => {
++      expect(recordOf(bad)).toEqual({ played: 0, full: 0, called: 0 })
++      expect(callsOf(bad, 1)).toEqual([])
++      expect(callsOf(bad, 2)).toEqual([])
++    },
++  )
++})
++
++describe('the shared result', () => {
++  it('gives the score away, never the answers, and links to the team itself', () => {
++    const { rounds } = progressOf([TWO_RIGHT, [0b0100000, 0], WRONG, WRONG], [3, 4, 3])
++    expect(shareText(12, rounds, '4 of 11 in the team')).toBe(
++      `Select XI 12\n🧤\n👕👕👕🔁\n⬜⬜⬜⬜🔁🔁\n⬜⬜⬜\n4 of 11 in the team\n${APP_URL}#select-xi`,
++    )
++    expect(SELECT_XI_HASH).toBe('#select-xi')
++  })
++
++  it('can be written from calls that no longer fit the team’s formation', () => {
++    const { rounds } = progressOf([[0b1111111, 0], [0b1111111, 0]], teamFor(1).formation)
++    expect(shareText(1, rounds, '')).toContain('🧤\n👕👕👕\n')
++  })
++})
+diff --git a/src/lib/selectXiQueries.js b/src/lib/selectXiQueries.js
+index a17cf73..079c282 100644
+--- a/src/lib/selectXiQueries.js
++++ b/src/lib/selectXiQueries.js
+@@ -230,6 +230,9 @@ function conditions(R, squad, n) {
+   return R.sample([...squad.numbers.map((col) => comparison(R, squad, col)), isWord(R, squad)], n)
+ }
+ 
++/** A player at the club left out of the country table, never one with no club at all. */
++const unlisted = ({ rows, clubs }) => rows.find((row) => row.club && !clubs.some(({ club }) => club === row.club))
++
+ /** The country table for a squad's clubs, one of the clubs left out of it. */
+ function withClubs(R, line, gaps) {
+   const words = R.sample(CLUBS, 5)
+@@ -459,7 +462,7 @@ export const KINDS = [
+     id: 'join', level: 3,
+     make(R, line) {
+       const { squad, home } = withClubs(R, line, R.int(0, 1))
+-      const missing = squad.rows.find((row) => !squad.clubs.some((c) => c.club === row.club))
++      const missing = unlisted(squad)
+       return missing
+         ? { squad, query: { join: 'JOIN', where: { col: 'country', op: '=', value: home } }, say: { name: missing.name } }
+         : null
+@@ -469,10 +472,7 @@ export const KINDS = [
+     id: 'noMatch', level: 3,
+     make(R, line) {
+       const { squad } = withClubs(R, line, 1)
+-      const missing = squad.rows.find((row) => row.club && !squad.clubs.some((c) => c.club === row.club))
+-      return missing
+-        ? { squad, query: { join: 'LEFT JOIN', where: { col: JOIN_COLUMN, op: 'IS NULL' } }, say: { name: missing.name } }
+-        : null
++      return unlisted(squad) ? { squad, query: { join: 'LEFT JOIN', where: { col: JOIN_COLUMN, op: 'IS NULL' } }, say: {} } : null
+     },
+   },
+   {
+diff --git a/src/lib/selectXiQueries.test.js b/src/lib/selectXiQueries.test.js
+index ad4b3f8..941098f 100644
+--- a/src/lib/selectXiQueries.test.js
++++ b/src/lib/selectXiQueries.test.js
+@@ -1,5 +1,4 @@
+ import { beforeAll, describe, expect, it } from 'vitest'
+-import { selectXiStrings } from '../i18n/selectXiStrings'
+ import { KEYWORDS, piecesOf, teamFor } from './selectXi'
+ import { KINDS, LEVELS, LINES, practiceTeam, returned, roundOf, sqlOf, why } from './selectXiQueries'
+ 
+@@ -180,10 +179,46 @@ describe("Select XI's queries", () => {
+   })
+ })
+ 
+-describe("Select XI's words", () => {
+-  const { words, lessons } = selectXiStrings.en
++describe('What Select XI says of its queries', () => {
++  it('is true of the players, clubs and numbers it names', () => {
++    const withoutClub = ({ name }, { row, squad }) => row(name).club && !squad.clubs.some(({ club }) => club === row(name).club)
++    /** The facts in a lesson, beside the rule it teaches. */
++    const facts = {
++      orEqual: ({ name, value }, { row, where, isIn }) => row(name)[where.col] === value && isIn(name),
++      strict: ({ name, value }, { row, where, isIn }) => row(name)[where.col] === value && !isIn(name),
++      nullNotEqual: ({ name, col }, { row, isIn }) => row(name)[col] === null && !isIn(name),
++      nullCompare: ({ name, col }, { row, isIn }) => row(name)[col] === null && !isIn(name),
++      notIn: ({ name, col }, { row, isIn }) => row(name)[col] === null && !isIn(name),
++      join: (say, on) => withoutClub(say, on) && !on.isIn(say.name),
++      thanPlayer: ({ name, col, value }, { row, isIn }) => row(name)[col] === value && !isIn(name),
++      inQuery: ({ country, list }, { squad }) =>
++        squad.clubs.filter((c) => c.country === country).map(({ club }) => club).join() === list.join(),
++      having: ({ least, list }, { squad }) => {
++        const clubs = [...new Set(squad.rows.map(({ club }) => club))].filter(Boolean)
++        const big = clubs.filter((club) => squad.rows.filter((row) => row.club === club).length >= least)
++        return big.sort().join() === list.slice().sort().join()
++      },
++      tieBreak: ({ a, b, first, second }, { row, isIn }) =>
++        row(a)[first] === row(b)[first] && row(a)[second] < row(b)[second] && isIn(a) && !isIn(b),
++      largest: ({ k }, { query }) => query.limit === k,
++      smallest: ({ k }, { query }) => query.limit === k,
++      filterFirst: ({ k }, { query }) => query.limit === k,
++      offset: ({ k, offset }, { query }) => query.limit === k && query.offset === offset,
++    }
++    const wrong = []
++    const checked = new Set()
++    for (const { kind, say, squad, query, answer, at } of rounds) {
++      if (!facts[kind]) continue
++      checked.add(kind)
++      const row = (name) => squad.rows.find((r) => r.name === name)
++      const isIn = (name) => answer.includes(squad.rows.indexOf(row(name)))
++      if (!facts[kind](say, { squad, query, where: query.where, row, isIn })) wrong.push(`${at}, ${kind}: ${JSON.stringify(say)}`)
++    }
++    expect(wrong).toEqual([])
++    expect([...checked].sort()).toEqual(Object.keys(facts).sort())
++  })
+ 
+-  it('say what every keyword on screen does', () => {
++  it('marks every keyword on screen, and nothing else, as one to ask about', () => {
+     const seen = new Set()
+     for (const { query, at } of rounds) {
+       for (const line of sqlOf(query)) {
+@@ -196,13 +231,5 @@ describe("Select XI's words", () => {
+       }
+     }
+     expect([...seen].sort()).toEqual(KEYWORDS.slice().sort())
+-    expect(Object.keys(words).sort()).toEqual(KEYWORDS.slice().sort())
+-  })
+-
+-  it('have a lesson for every kind of query, with nothing missing from it', () => {
+-    expect(Object.keys(lessons).sort()).toEqual(KINDS.map(({ id }) => id).sort())
+-    for (const { kind, say, at } of rounds) {
+-      expect(lessons[kind](say), at).toMatch(/^(?!.*(undefined|null|NaN|\[object)).+[.]$/)
+-    }
+   })
+ })
+diff --git a/src/metrics/dashboard/Dashboard.jsx b/src/metrics/dashboard/Dashboard.jsx
+index 2e9aa54..929cbd2 100644
+--- a/src/metrics/dashboard/Dashboard.jsx
++++ b/src/metrics/dashboard/Dashboard.jsx
+@@ -8,7 +8,7 @@ import logo from '../../assets/alx/header-logo.svg'
+ import { useLocalStorage } from '../../hooks/useLocalStorage.js'
+ import { isLocked, keyFor, unlock } from '../lock.js'
+ import { APP_URL, DATA_URL } from '../config.js'
+-import { addDays, byWeek, change, lastCompleteDay, mostBehindWeek, readFile, series, sheetsSince, shownVisits, summarize, visitKinds, weekdayPattern, STATUSES } from '../model.js'
++import { addDays, byWeek, change, gameSince, lastCompleteDay, mostBehindWeek, readFile, series, shownVisits, summarize, visitKinds, weekdayPattern, STATUSES } from '../model.js'
+ import { DailyActiveChart, Legend, MeterDial, PaceDial, PaceMixChart, Sparkline, WeeksChart } from './charts.jsx'
+ import { fmtChange, fmtDay, fmtInt, fmtPct } from './format.js'
+ import { LIME, PACE, PACE_ORDER } from './palette.js'
+@@ -29,8 +29,8 @@ import { chartWindow, pickDate, resolveRange, searchForSelection, selectionFromS
+   the morning's file also holds today so far, which would read as a drop.
+ 
+   Visits lead the page: GoatCounter's own count, the number its dashboard
+-  shows, with what it is written beside it. Finished Clean Sheets are left out
+-  of it and have a card of their own.
++  shows, with what it is written beside it. The daily games finished are left
++  out of it and have a card of their own.
+ 
+   Every number is an exact count, never an average: learners are people. Over
+   one day that is learners; over several, learner-days (one learner on one
+@@ -497,11 +497,14 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+     const hasPrior = addDays(from, -length) >= first
+     const weekAgo = addDays(from, -7)
+     const weekBefore = weekAgo >= first ? series(file.days, weekAgo, weekAgo, PROGRAM)[0].active : null
+-    // Counting sheets began long after the first day on record, so their
++    // Counting each game began long after the first day on record, so its
+     // comparison has a start of its own.
+-    const sheetsFrom = sheetsSince(file.days)
+-    const sheetsChange = sheetsFrom && addDays(from, -length) >= sheetsFrom ? change(s.sheets.finished, prior.sheets.finished) : null
+-    return { rows, s, prior, weeks, paceFrom, hasPrior, weekBefore, win, chartRows, sheetsFrom, sheetsChange }
++    const game = (key) => {
++      const since = gameSince(file.days, key)
++      const delta = since && addDays(from, -length) >= since ? change(s[key].finished, prior[key].finished) : null
++      return { ...s[key], since, delta }
++    }
++    return { rows, s, prior, weeks, paceFrom, hasPrior, weekBefore, win, chartRows, sheets: game('sheets'), teams: game('teams') }
+   }, [file, from, to, length, bounds.first, bounds.last])
+ 
+   const { s, prior, rows, win } = data
+@@ -531,11 +534,15 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+   const learnersChange = data.hasPrior ? change(s.learnerDays, prior.learnerDays) : null
+   const visitsChange = data.hasPrior ? change(s.visits, prior.visits) : null
+   // "Compared with" only when something on the page is.
+-  const compared = learnersChange != null || visitsChange != null || data.sheetsChange != null || (data.hasPrior && priorPaceAll > 0)
++  const compared = learnersChange != null || visitsChange != null || data.sheets.delta != null || data.teams.delta != null || (data.hasPrior && priorPaceAll > 0)
+   const peakDays = s.peak ? rows.filter((r) => r.active === s.peak.active).length : 0
+   const learnersText = oneDay ? plural(s.learnerDays, 'learner', 'learners') : plural(s.learnerDays, 'learner-day', 'learner-days')
+   const shown = shownVisits(s.paths, GOATCOUNTER_LISTED)
+   const kinds = visitKinds(s.paths)
++  const finishedGames = [
++    s.sheets.finished > 0 && plural(s.sheets.finished, 'Clean Sheet', 'Clean Sheets'),
++    s.teams.finished > 0 && plural(s.teams.finished, 'Select XI team', 'Select XI teams'),
++  ].filter(Boolean)
+   const picked = win.context ? { from, to } : null
+   const pickDay = (day) => onSelect({ from: day, to: day })
+   const chartHint = win.context
+@@ -605,7 +612,7 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+             <p>
+               A visit is anything GoatCounter recorded for Pace: each time the app is opened (the page view), how it was opened (from the home
+               screen or in a browser), and, once a day for each learner, their week and pace. Opens from one browser within 8 hours of each
+-              other count once. Finished Clean Sheets are left out: they have a number of their own, below.
++              other count once. The daily games finished are left out: they have numbers of their own, below.
+             </p>
+             <p>
+               So one learner’s first open of the day makes three visits (four or five with the app before 11 October)
+@@ -620,10 +627,10 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+             </p>
+             <p>
+               It is GoatCounter’s own count, the total at the top of its page
+-              {s.sheets.finished > 0 && (
++              {finishedGames.length > 0 && (
+                 <>
+                   {' '}
+-                  less the <Em>{plural(s.sheets.finished, 'Clean Sheet', 'Clean Sheets')}</Em> finished
++                  less the <Em>{finishedGames.join(' and ')}</Em> finished
+                 </>
+               )}
+               . “N out of M visits shown” there means the visits on the {GOATCOUNTER_LISTED} paths it lists out of them all.{' '}
+@@ -725,7 +732,7 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+         </div>
+       </section>
+ 
+-      <CleanSheets sheets={s.sheets} delta={data.sheetsChange} since={data.sheetsFrom} from={from} to={to} period={period} />
++      <DailyGames sheets={data.sheets} teams={data.teams} days={{ from, to, period }} />
+ 
+       <Question
+         number="01"
+@@ -987,61 +994,86 @@ function UniqueLearners({ unique, oneDay, period, peak, peakDays, dayName }) {
+   )
+ }
+ 
++/** The daily games finished: numbers of their own, not part of the visits. */
++function DailyGames({ sheets, teams, days }) {
++  return (
++    <section className="pulse-card mt-5" aria-label="Daily games">
++      <div className="grid gap-10 lg:grid-cols-2 lg:gap-8">
++        <Game
++          label="Clean Sheets finished"
++          {...sheets}
++          days={days}
++          all={['All three mistakes found', sheets.solved]}
++          part={['Mistakes found', sheets.mistakes]}
++        />
++        <Game
++          label="Select XI teams finished"
++          {...teams}
++          days={days}
++          all={['Full XIs', teams.full]}
++          part={['Players called up', teams.called]}
++        />
++      </div>
++      <div className="mt-8 border-t border-white/[0.08] pt-5">
++        <h3 className="text-sm font-semibold text-white">What is counted</h3>
++        <div className="mt-3 grid gap-x-8 gap-y-3 text-sm leading-relaxed text-[#A9B3D6] lg:grid-cols-2">
++          <div className="space-y-3">
++            <p>
++              Pace has two daily games. Clean Sheet is a small table with three mistakes to find. Select XI is three SQL queries: the learner calls
++              up the players each one returns, and all ten of them with the goalkeeper make a full XI.
++            </p>
++            <p>Each day’s game is counted as it is finished, once in each browser: when everything is found, or at the third miss.</p>
++          </div>
++          <div className="space-y-3 lg:ps-8">
++            <p>
++              Practice games and games left halfway aren’t counted. Anyone can play from a shared link, without a course under way, so these
++              are numbers of games, not of learners.
++            </p>
++            <p>They aren’t in the visits above. GoatCounter counts each one as a visit, so its own total is higher by both numbers.</p>
++          </div>
++        </div>
++      </div>
++    </section>
++  )
++}
++
+ /**
+- * Daily Clean Sheets finished: a number of its own, not part of the visits.
+- * `since` is the first day one was counted. Learners could play before that,
+- * so earlier days show no number, never a 0 that says nobody did.
++ * One daily game. `since` is the first day one was counted. Learners could play
++ * before that, so earlier days show no number, never a 0 that says nobody did.
+  */
+-function CleanSheets({ sheets, delta, since, from, to, period }) {
+-  const { finished, solved, mistakes } = sheets
++function Game({ label, finished, since, delta, days: { from, to, period }, all, part }) {
+   const counted = since != null && since <= to
+   const first = since && fmtDay(since, { day: 'numeric', month: 'short', year: 'numeric' })
+   return (
+-    <section className="pulse-card mt-5 grid gap-8 lg:grid-cols-12" aria-label="Clean Sheets finished">
+-      <div className="min-w-0 lg:col-span-5">
+-        <p className="pulse-label">Clean Sheets finished</p>
+-        <div className="mt-4 flex flex-wrap items-end gap-3">
+-          <p className="text-6xl font-semibold leading-none tracking-tight text-white sm:text-7xl">{counted ? fmtInt(finished) : '–'}</p>
+-          <Delta value={delta} />
+-        </div>
+-        <p className="mt-3 text-sm text-[#A9B3D6]">
+-          {!since
+-            ? 'None counted yet. Each day’s are added the next morning.'
+-            : !counted
+-              ? `The first was counted later, on ${first}.`
+-              : from < since
+-                ? `Since the first was counted, on ${first}`
+-                : `Finished ${period}`}
+-        </p>
+-        {finished > 0 && (
+-          <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-white/[0.08] pt-4">
+-            <div>
+-              <dt className="text-xs text-[#A9B3D6]">All three mistakes found</dt>
+-              <dd className="mt-1 text-xl font-semibold text-white">
+-                {fmtInt(solved)} <span className="ms-0.5 text-xs font-normal text-[#A9B3D6]">{fmtPct(solved / finished)}</span>
+-              </dd>
+-            </div>
+-            <div>
+-              <dt className="text-xs text-[#A9B3D6]">Mistakes found</dt>
+-              <dd className="mt-1 text-xl font-semibold text-white">{fmtInt(mistakes)}</dd>
+-            </div>
+-          </dl>
+-        )}
+-      </div>
+-      <div className="min-w-0 lg:col-span-7 lg:border-s lg:border-white/[0.08] lg:ps-8">
+-        <h3 className="text-sm font-semibold text-white">What is counted</h3>
+-        <div className="mt-3 space-y-3 text-sm leading-relaxed text-[#A9B3D6]">
+-          <p>
+-            Clean Sheet is the daily puzzle in Pace: a small table with three mistakes to find. Each day’s sheet is counted as it is finished,
+-            once in each browser: when the third mistake is found, or at the third miss.
+-          </p>
+-          <p>
+-            Practice tables and sheets left halfway aren’t counted. Anyone can play from a shared link, without a course under way, so this
+-            is a number of sheets, not of learners.
+-          </p>
+-          <p>They aren’t in the visits above. GoatCounter counts each one as a visit, so its own total is higher by this many.</p>
+-        </div>
++    <section className="min-w-0 border-white/[0.08] lg:[&+&]:border-s lg:[&+&]:ps-8" aria-label={label}>
++      <p className="pulse-label">{label}</p>
++      <div className="mt-4 flex flex-wrap items-end gap-3">
++        <p className="text-6xl font-semibold leading-none tracking-tight text-white sm:text-7xl">{counted ? fmtInt(finished) : '–'}</p>
++        <Delta value={delta} />
+       </div>
++      <p className="mt-3 text-sm text-[#A9B3D6]">
++        {!since
++          ? 'None counted yet. Each day’s are added the next morning.'
++          : !counted
++            ? `The first was counted later, on ${first}.`
++            : from < since
++              ? `Since the first was counted, on ${first}`
++              : `Finished ${period}`}
++      </p>
++      {finished > 0 && (
++        <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-white/[0.08] pt-4">
++          <div>
++            <dt className="text-xs text-[#A9B3D6]">{all[0]}</dt>
++            <dd className="mt-1 text-xl font-semibold text-white">
++              {fmtInt(all[1])} <span className="ms-0.5 text-xs font-normal text-[#A9B3D6]">{fmtPct(all[1] / finished)}</span>
++            </dd>
++          </div>
++          <div>
++            <dt className="text-xs text-[#A9B3D6]">{part[0]}</dt>
++            <dd className="mt-1 text-xl font-semibold text-white">{fmtInt(part[1])}</dd>
++          </div>
++        </dl>
++      )}
+     </section>
+   )
+ }
+@@ -1161,7 +1193,7 @@ function Footer({ onForget }) {
+         <li>Every number is an exact count. Nothing is averaged: learners are people, and an average of people is never a whole number.</li>
+         <li>Week is the learner’s week by the course calendar, from their start date; pace is worked out from the lessons they have ticked.</li>
+         <li>
+-          A visit is GoatCounter’s count: every page view and event it recorded, except finished Clean Sheets (see “What a visit is”, above).
++          A visit is GoatCounter’s count: every page view and event it recorded, except the daily games finished (see “What a visit is”, above).
+         </li>
+       </ul>
+       <p className="mt-4">
+diff --git a/src/metrics/dashboard/cleanSheets.test.jsx b/src/metrics/dashboard/games.test.jsx
+similarity index 66%
+rename from src/metrics/dashboard/cleanSheets.test.jsx
+rename to src/metrics/dashboard/games.test.jsx
+index a658996..7f94e50 100644
+--- a/src/metrics/dashboard/cleanSheets.test.jsx
++++ b/src/metrics/dashboard/games.test.jsx
+@@ -5,8 +5,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+ import Dashboard from './Dashboard.jsx'
+ 
+ /*
+-  Finished Clean Sheets on the page: a number of their own, left out of the
+-  visits, and none at all for the days before they were counted. Learners could
++  The daily games finished, on the page: a number for each, left out of the
++  visits, and none at all for the days before it was counted. Learners could
+   play then, so a 0 there would be untrue.
+ */
+ 
+@@ -16,9 +16,9 @@ const DAYS = {
+   '2026-12-21': learners(5),
+   '2026-12-22': learners(5),
+   '2026-12-23': { ...learners(5), 'clean-sheet-found-3': 1, 'clean-sheet-found-0': 1 },
+-  '2026-12-24': { ...learners(5), 'clean-sheet-found-3': 2 },
+-  '2026-12-25': { ...learners(5), 'clean-sheet-found-3': 3, 'clean-sheet-found-2': 1 },
+-  '2026-12-26': { ...learners(5), 'clean-sheet-found-1': 2 },
++  '2026-12-24': { ...learners(5), 'clean-sheet-found-3': 2, 'select-xi-11-of-11': 2 },
++  '2026-12-25': { ...learners(5), 'clean-sheet-found-3': 3, 'clean-sheet-found-2': 1, 'select-xi-11-of-11': 1, 'select-xi-6-of-11': 1 },
++  '2026-12-26': { ...learners(5), 'clean-sheet-found-1': 2, 'select-xi-11-of-11': 3 },
+ }
+ 
+ let container
+@@ -54,32 +54,48 @@ const card = (label) => container.querySelector(`section[aria-label="${label}"]`
+ /** A card's big number, then its smaller ones. */
+ const figures = (label) => [card(label).querySelector('.text-6xl'), ...card(label).querySelectorAll('dd')].map((el) => el.textContent)
+ 
+-describe('Clean Sheets on the dashboard', () => {
+-  it('have a number of their own, left out of the visits', async () => {
++describe('the daily games on the dashboard', () => {
++  it('have numbers of their own, left out of the visits', async () => {
+     await open('?range=all')
+     expect(figures('Clean Sheets finished')).toEqual(['10', '6 60%', '22'])
+     expect(card('Clean Sheets finished').textContent).toContain('Since the first was counted, on 23 Dec 2026')
+-    // 25 visits on each of the 7 days; GoatCounter's own page would say 185.
++    // Six teams of ten called up, and one of five.
++    expect(figures('Select XI teams finished')).toEqual(['7', '6 86%', '65'])
++    expect(card('Select XI teams finished').textContent).toContain('Since the first was counted, on 24 Dec 2026')
++    // 25 visits on each of the 7 days; GoatCounter's own page would say 192.
+     expect(figures('Visits')).toEqual(['175', '70', '70', '35'])
+-    expect(card('Visits').textContent).toContain('its page less the 10 Clean Sheets finished. “N out of M')
++    expect(card('Visits').textContent).toContain('its page less the 10 Clean Sheets and 7 Select XI teams finished. “N out of M')
+   })
+ 
+   it('show no number for days before they were counted', async () => {
+     await open('?from=2026-12-20&to=2026-12-22')
+     expect(figures('Clean Sheets finished')).toEqual(['–'])
+     expect(card('Clean Sheets finished').textContent).toContain('The first was counted later, on 23 Dec 2026.')
++    expect(figures('Select XI teams finished')).toEqual(['–'])
++    expect(card('Select XI teams finished').textContent).toContain('The first was counted later, on 24 Dec 2026.')
+     expect(card('Visits').textContent).toContain('the total at the top of its page. “N out of M')
++    // A day with one of them counted and not the other.
++    await act(async () => root.unmount())
++    root = createRoot(container)
++    await open('?from=2026-12-23&to=2026-12-23')
++    expect(figures('Clean Sheets finished')).toEqual(['2', '1 50%', '3'])
++    expect(figures('Select XI teams finished')).toEqual(['–'])
++    expect(card('Visits').textContent).toContain('its page less the 2 Clean Sheets finished. “N out of M')
+   })
+ 
+   it('show none counted until the first one is', async () => {
+     await open('?range=all', { '2026-12-20': learners(5), '2026-12-21': learners(5) })
+     expect(figures('Clean Sheets finished')).toEqual(['–'])
+     expect(card('Clean Sheets finished').textContent).toContain('None counted yet.')
++    expect(figures('Select XI teams finished')).toEqual(['–'])
++    expect(card('Select XI teams finished').textContent).toContain('None counted yet.')
+   })
+ 
+   it('are compared only with days on which they were counted too', async () => {
+     await open('?from=2026-12-25&to=2026-12-26')
+     expect(card('Clean Sheets finished').textContent).toContain('6↑ 50%Finished over these 2 days')
++    // Counted from the 24th, so the two days before aren't all on record.
++    expect(card('Select XI teams finished').textContent).toContain('5Finished over these 2 days')
+     await act(async () => root.unmount())
+     root = createRoot(container)
+     await open('?from=2026-12-24&to=2026-12-25')
+diff --git a/src/metrics/metrics.test.js b/src/metrics/metrics.test.js
+index b4b7201..e8b1973 100644
+--- a/src/metrics/metrics.test.js
++++ b/src/metrics/metrics.test.js
+@@ -4,6 +4,7 @@ import {
+   buildFile,
+   dayRange,
+   digestDue,
++  gameSince,
+   hitsToDays,
+   isDay,
+   lastCompleteDay,
+@@ -15,7 +16,6 @@ import {
+   readDay,
+   readFile,
+   series,
+-  sheetsSince,
+   summarize,
+   thursdayBefore,
+   todayWAT,
+@@ -250,8 +250,27 @@ describe('a stretch of days', () => {
+     expect(s.sheets).toEqual({ finished: 8, solved: 5, mistakes: 17 })
+     expect(before.sheets).toEqual({ finished: 0, solved: 0, mistakes: 0 })
+     expect({ ...s, sheets: null }).toEqual({ ...before, sheets: null })
+-    expect(sheetsSince(played)).toBe('2026-10-06')
+-    expect(sheetsSince(days)).toBeNull()
++    expect(gameSince(played, 'sheets')).toBe('2026-10-06')
++    expect(gameSince(days, 'sheets')).toBeNull()
++  })
++
++  it('counts finished Select XI teams on their own too, without their goalkeepers', () => {
++    const played = {
++      ...days,
++      '2026-10-06': { ...days['2026-10-06'], 'select-xi-11-of-11': 3, 'select-xi-1-of-11': 1 },
++      '2026-10-07': { 'select-xi-11-of-11': 1, 'select-xi-10-of-11': 1, 'select-xi-5-of-11': 2, 'clean-sheet-found-3': 1 },
++    }
++    const before = summarize(series(days, '2026-10-05', '2026-10-08'))
++    const s = summarize(series(played, '2026-10-05', '2026-10-08'))
++    // Four full XIs of ten players called up, one with none, one with nine and two with four.
++    expect(s.teams).toEqual({ finished: 8, full: 4, called: 57 })
++    expect(s.sheets.finished).toBe(1)
++    expect(before.teams).toEqual({ finished: 0, full: 0, called: 0 })
++    expect({ ...s, sheets: null, teams: null }).toEqual({ ...before, sheets: null, teams: null })
++    expect(gameSince(played, 'teams')).toBe('2026-10-06')
++    expect(gameSince(played, 'sheets')).toBe('2026-10-07')
++    // Nothing else is taken for one: it stays among the visits, where it would be seen.
++    expect(readDay({ 'select-xi-12-of-11': 1, 'select-xi-0-of-11': 1, 'select-xi': 1 })).toMatchObject({ visits: 3, teams: { finished: 0 } })
+   })
+ 
+   it('counts learner-days over every day in it, empty days too', () => {
+@@ -417,11 +436,11 @@ describe('the Friday digest', () => {
+     expect(JSON.stringify(msg)).toContain('counted from 2 Oct 2026 to Tuesday 13 Oct')
+   })
+ 
+-  it('leaves finished Clean Sheets out of its visits, and says so', () => {
+-    const played = { ...days, '2026-10-12': { ...days['2026-10-12'], 'clean-sheet-found-3': 7 } }
++  it('leaves the daily games finished out of its visits, and says so', () => {
++    const played = { ...days, '2026-10-12': { ...days['2026-10-12'], 'clean-sheet-found-3': 7, 'select-xi-11-of-11': 4 } }
+     const d = weeklyDigest(played, '2026-10-16')
+     expect(d).toEqual(weeklyDigest(days, '2026-10-16'))
+-    expect(digestMessage(d).blocks.at(-1).elements[0].text).toMatch(/^Visits are every page view and event GoatCounter recorded, except finished Clean Sheets, counted from /)
++    expect(digestMessage(d).blocks.at(-1).elements[0].text).toMatch(/^Visits are every page view and event GoatCounter recorded, except finished daily games \(Clean Sheet and Select XI\), counted from /)
+   })
+ 
+   it('says where the total stops, not "so far", when collecting stopped before the week ended', () => {
+diff --git a/src/metrics/model.js b/src/metrics/model.js
+index 56245e5..85a3bde 100644
+--- a/src/metrics/model.js
++++ b/src/metrics/model.js
+@@ -14,7 +14,9 @@
+  * Global Privacy Control is not counted. App opens (`/`, `open-*`) are
+  * GoatCounter visits: opens by one browser within 8 hours count once.
+  * `clean-sheet-found-3` is a daily puzzle finished, with how many of its
+- * three mistakes were found: a number of its own, never part of the visits.
++ * three mistakes were found, and `select-xi-7-of-11` a daily SQL game finished,
++ * with how many of the eleven were in the team: numbers of their own, never
++ * part of the visits.
+  *
+  * THE STORED FILE (metrics.json on the `metrics` branch)
+  *   { version: 1, site, updatedAt, firstDay, lastDay,
+@@ -27,6 +29,8 @@ export const STATUSES = ['behind', 'on-track', 'ahead']
+ 
+ /** A finished daily Clean Sheet, by how many of its three mistakes were found. */
+ const SHEET = /^clean-sheet-found-([0-3])$/
++/** A finished daily Select XI, by how many were in the team: the goalkeeper, then up to ten called up. */
++const TEAM = /^select-xi-([1-9]|1[01])-of-11$/
+ 
+ /* ---------- dates: 'YYYY-MM-DD' strings, computed in UTC ---------- */
+ 
+@@ -194,6 +198,7 @@ export function readDay(counts = {}, program = 'da') {
+   const weekStatus = {}
+   const paths = {}
+   const sheets = { finished: 0, solved: 0, mistakes: 0 }
++  const teams = { finished: 0, full: 0, called: 0 }
+   for (const [key, n] of Object.entries(counts)) {
+     const found = SHEET.exec(key)?.[1]
+     if (found) {
+@@ -202,6 +207,13 @@ export function readDay(counts = {}, program = 'da') {
+       sheets.mistakes += Number(found) * n
+       continue
+     }
++    const inTeam = TEAM.exec(key)?.[1]
++    if (inTeam) {
++      teams.finished += n
++      teams.full += inTeam === '11' ? n : 0
++      teams.called += (Number(inTeam) - 1) * n
++      continue
++    }
+     paths[key] = n
+     const m = weekRe.exec(key)
+     if (!m) continue
+@@ -216,14 +228,18 @@ export function readDay(counts = {}, program = 'da') {
+   return {
+     active: Object.values(weeks).reduce((a, b) => a + b, 0),
+     // GoatCounter's own count: every path's visits, events included, all but
+-    // the finished Clean Sheets. The puzzle came five months into the count,
+-    // and left in, it would read as more visits rather than as itself.
++    // the finished daily games. They came five months into the count, and left
++    // in, they would read as more visits rather than as themselves.
+     visits: Object.values(paths).reduce((a, b) => a + b, 0),
+     paths,
+     // Daily Clean Sheets finished, how many of those had all three mistakes
+     // found, and the mistakes found in all of them. Every program's, and
+     // anyone's who opened a shared sheet.
+     sheets,
++    // Daily Select XI teams finished, how many of those were a full XI, and the
++    // players called up in all of them, goalkeepers left out: the same three
++    // numbers as in a learner's own record.
++    teams,
+     status,
+     weeks,
+     weekStatus,
+@@ -278,6 +294,11 @@ export function summarize(rows) {
+       solved: sum(rows, (r) => r.sheets.solved),
+       mistakes: sum(rows, (r) => r.sheets.mistakes),
+     },
++    teams: {
++      finished: sum(rows, (r) => r.teams.finished),
++      full: sum(rows, (r) => r.teams.full),
++      called: sum(rows, (r) => r.teams.called),
++    },
+     learnerDays,
+     peak: peak && peak.active > 0 ? { day: peak.day, active: peak.active } : null,
+     // Unique learners: nothing identifies a learner from one day to the next,
+@@ -367,10 +388,10 @@ export function visitKinds(paths) {
+   return kinds
+ }
+ 
+-/** The first day on record with a finished Clean Sheet, or null when none has been counted. */
+-export const sheetsSince = (days) =>
++/** The first day on record with a finished `game` (`sheets` or `teams`), or null when none has been counted. */
++export const gameSince = (days, game) =>
+   Object.keys(days)
+-    .filter((day) => readDay(days[day]).sheets.finished > 0)
++    .filter((day) => readDay(days[day])[game].finished > 0)
+     .sort()[0] ?? null
+ 
+ /** The change from `before` to `after` as a fraction (0.12 = +12%); null with nothing before. */
+diff --git a/src/metrics/slack.js b/src/metrics/slack.js
+index b944b3f..6daecee 100644
+--- a/src/metrics/slack.js
++++ b/src/metrics/slack.js
+@@ -101,7 +101,7 @@ export function digestMessage(d) {
+         elements: [
+           {
+             type: 'mrkdwn',
+-            text: `Visits are every page view and event GoatCounter recorded, except finished Clean Sheets, counted from ${since} to ${fmtDay(d.through, { weekday: 'long', day: 'numeric', month: 'short' })}; a learner-day is one learner on one day they opened Pace. The dashboard explains these and unique learners. Learners who opt out of tracking are not counted.`,
++            text: `Visits are every page view and event GoatCounter recorded, except finished daily games (Clean Sheet and Select XI), counted from ${since} to ${fmtDay(d.through, { weekday: 'long', day: 'numeric', month: 'short' })}; a learner-day is one learner on one day they opened Pace. The dashboard explains these and unique learners. Learners who opt out of tracking are not counted.`,
+           },
+         ],
+       },
+-- 
+2.43.0
+
