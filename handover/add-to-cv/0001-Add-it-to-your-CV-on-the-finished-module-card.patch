@@ -1,0 +1,930 @@
+From efe55cfac83ce1bed772d541cb139844db82a365 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 21:20:55 +0000
+Subject: [PATCH] "Add it to your CV" on the finished-module card
+
+The card a learner gets for finishing a module, or the whole programme, now
+has a third button. It opens CareerPulse, a separate app that turns short
+notes into lines for a CV, with the first line written: "I finished SQL for
+Data Analytics at ALX." Only that sentence crosses over, after the # in the
+address, so no server sees it until the learner saves it there.
+
+It shows with Pace in English only, because CareerPulse has no other language.
+
+Each tap is counted by module (cv-add-da-1), and CareerPulse counts each note
+that began here and was saved (cv-note-saved). The dashboard shows both on a
+card of their own and leaves them out of the visits, as it does the games.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
+---
+ CLAUDE.md                                   | 27 ++++--
+ README.md                                   | 12 ++-
+ scripts/metrics/sample.mjs                  | 12 ++-
+ src/components/MilestoneCelebration.jsx     | 35 +++++++-
+ src/components/MilestoneCelebration.test.js | 44 +++++++++-
+ src/lib/analytics.js                        |  9 ++
+ src/lib/analytics.test.js                   | 19 ++++-
+ src/lib/careerPulse.js                      | 46 ++++++++++
+ src/lib/careerPulse.test.js                 | 54 ++++++++++++
+ src/lib/milestones.js                       |  4 +-
+ src/metrics/dashboard/Dashboard.jsx         | 93 ++++++++++++++++-----
+ src/metrics/dashboard/games.test.jsx        | 44 ++++++++++
+ src/metrics/metrics.test.js                 | 33 ++++++--
+ src/metrics/model.js                        | 37 ++++++--
+ src/metrics/slack.js                        |  2 +-
+ 15 files changed, 417 insertions(+), 54 deletions(-)
+ create mode 100644 src/lib/careerPulse.js
+ create mode 100644 src/lib/careerPulse.test.js
+
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 4622ba4..3dcce8f 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -202,7 +202,22 @@ Every user-facing string goes in all three. Curriculum text itself comes from th
+ CSV and stays in English by design. So do Clean Sheet's tables, headers included,
+ and Select XI's squads and SQL. The games' sentences are in `src/i18n/`:
+ `cleanSheetStrings.js` (`t.cleanSheet`), `selectXiStrings.js` (`t.selectXi`), and
+-`gameStrings.js` (`t.games`) for what both say.
++`gameStrings.js` (`t.games`) for what both say. The one exception is "Add it to
++your CV", which shows in English only: its words are in `src/lib/careerPulse.js`.
++
++### "Add it to your CV"
++
++On the medal card, a link to CareerPulse, a separate app with a repo of its own,
++with the first line of a note written. The two repos keep this working between
++them, so change neither side alone:
++
++- Pace writes the sentence and sends it as `/from-pace#note=<sentence>`; after the
++  `#`, so it reaches no server. CareerPulse takes any sentence up to 300
++  characters and holds no list of modules (`src/lib/notes/fromPace.ts` there).
++- CareerPulse sends `cv-note-saved` to Pace's own GoatCounter site; the dashboard
++  reads it beside Pace's `cv-add-*`.
++- English only, because CareerPulse is. When it learns another language, move the
++  words into `translations.js` and offer the button in that one too.
+ 
+ ### Clean Sheet
+ 
+@@ -295,7 +310,8 @@ vendor script, DNT and GPC honoured, aggregate counts only.
+   learners behind one address. So are the daily games', each sent by the move
+   that ends the day's game and never for practice: `clean-sheet-found-N`, with
+   how many of its three mistakes were found, and `select-xi-N-of-11`, with how
+-  many were in the team, its goalkeeper among them.
++  many were in the team, its goalkeeper among them. And so is each tap on "Add it
++  to your CV": `cv-add-da-1` after module DA-1, `cv-add-da` after the whole program.
+ - Event names are a contract with the dashboard. `readDay` in
+   `src/metrics/model.js` reads every set the app has ever sent (its comment
+   lists them); a new name needs a reading there, or its days read as empty.
+@@ -360,11 +376,12 @@ GoatCounter API → scripts/metrics/collect.mjs (metrics.yml, every three hours;
+   The Slack digest's link opens its week that way; a link, never a button
+   (Slack sends a button's click to the app, which a webhook can't answer).
+ - Visits lead the page and the digest: GoatCounter's own count (every path's
+-  visits, events included), all but the finished daily games. `readDay` keeps
+-  those apart (`sheets` for Clean Sheet, `teams` for Select XI), so the visits
++  visits, events included), all but the finished daily games and the steps
++  towards a CV. `readDay` keeps those apart (`sheets` for Clean Sheet, `teams` for
++  Select XI, `cv` for the taps and the notes saved), so the visits
+   still compare with the months before they were counted; GoatCounter's own page
+   counts them as visits and shows that many more. The page shows no number for
+-  days before a game's first one counted (`gameSince`): Clean Sheet was out
++  days before the first of each was counted (`countedSince`): Clean Sheet was out
+   before it was counted, so a 0 there would be false. The digest
+   leads with the running total since counting began, to the day before it
+   posts (the week's Thursday, on a Friday), then the week's own visits; the
+diff --git a/README.md b/README.md
+index d926488..ff4ea6a 100644
+--- a/README.md
++++ b/README.md
+@@ -59,6 +59,7 @@ runs after those gates pass on `main`.
+ | **Graded Milestones** | Evaluation quizzes, graded tests, integrated projects, module quizzes and mastery projects due this week are surfaced prominently; once all of them were done before a visit, the card is one green line. |
+ | **Progress** | Overall % complete across every item in the program, plus per-week counts. In an active week the status card also shows it in one line ("41% · 11 of 27"), and in Creative Tech the progress card names the module of the week (*Module 3 of 10 · Poster Design & Visual Composition*, 0/31). |
+ | **Moments** | A lesson ticked, a week finished and a module finished are each marked once, as they happen: the box jumps and its tick is drawn; the week's number flips over into a green tick with a burst of confetti; a medal with the module's code drops into the card that offers the LinkedIn post. Nothing plays as Pace opens, and nothing loops. A phone set to reduce motion shows the medal and moves nothing. |
++| **Add it to your CV** | On the medal card, under the two share buttons, with Pace in English: opens [CareerPulse](https://careerpulse-self.vercel.app), a separate app that turns short notes into lines for a CV, with the first line already written (*I finished SQL for Data Analytics at ALX.*). Only that sentence crosses over, and it stays on the learner's device until they save it there. For a module finished before, the roadmap's *Share* button opens the card again. |
+ | **Your pace** | Where the learner stands against the plan, by the status card's own rule (see [The finish forecast](#the-finish-forecast)): *On track for Dec 16, 2026*, *≈ 4 weeks behind · oldest open: Week 3* or *≈ 2 weeks ahead of plan*, with the finish that puts them on, from the first visit. Lessons (or items) a week follow once a week's worth is ticked. |
+ | **Clean Sheet** | A daily puzzle, opened from the foot of the status card: a small table, the same for everyone that day, with three mistakes to find before three misses. Each one found says why it is wrong and what would catch it in a real spreadsheet (*=COUNTBLANK(D2:D7) counts the empty cells. Here it gives 1.*). Easy on Monday, hard on Sunday; practice tables any time; the result shares to WhatsApp, and its link (`#clean-sheet`) opens the puzzle for anyone. A missed day costs nothing. Every sheet is worked out from its date on the phone, so it is free, works offline and never runs out. |
+ | **Select XI** | A daily SQL game, beside Clean Sheet in the status card for Data Analytics learners. The learner is the database: three queries, the same for everyone that day, each fill one line of a football team with the players they return, and three wrong calls end the match. A wrong pick shows why its row isn't returned (*NULL <> 'Drums'* unknown), every query ends with a one-line lesson, and tapping a keyword says what it does. Easy on Monday, hard on Sunday; practice matches any time; the result shares to WhatsApp, and its link (`#select-xi`) opens the game for anyone. Like Clean Sheet it is worked out from the date on the phone, and a missed day costs nothing. |
+@@ -126,7 +127,10 @@ learner's week and pace together (`week-4-behind`; other programs prefix their
+ weeks, `gd-week-5-behind`), and each day's two games as they are finished:
+ Clean Sheet with how many of its three mistakes were found
+ (`clean-sheet-found-3`), Select XI with how many of the eleven were in the team,
+-its goalkeeper among them (`select-xi-11-of-11`). Practice is never counted.
++its goalkeeper among them (`select-xi-11-of-11`). Practice is never counted. A
++tap on *Add it to your CV* is counted by the module just finished
++(`cv-add-da-1`), and CareerPulse adds to the same site one `cv-note-saved` for
++each note that began there and was saved.
+ Never anything identifying a learner. Do Not Track and Global Privacy Control
+ are honored, and no third-party script runs (plain GET beacons).
+ 
+@@ -142,8 +146,9 @@ limit. The dashboard reads every set of events the app has sent since 20 July
+ leads with GoatCounter's own number, its **visits** (every page view and event
+ it recorded, the "N out of M visits shown" on its page), with what a visit is
+ written beside it. Finished **daily games** (Clean Sheet and Select XI) are left
+-out of the visits and share a card of their own, so GoatCounter's page shows that
+-many visits more. Then the charts: active learners each day, the pace mix,
++out of the visits and share a card of their own, and so do the steps **towards a
++CV** (taps on *Add it to your CV*, and the notes saved), so GoatCounter's page
++shows that many visits more. Then the charts: active learners each day, the pace mix,
+ and where in the course learners are, with what each chart says written
+ beside it. Every number is an exact count, never an average: learners on one
+ day, and over several days **learner-days** (one learner on one day), since
+@@ -470,6 +475,7 @@ src/
+ │   ├── selectXi.js          # Select XI: which team is whose day, scores, sharing (pure)
+ │   ├── seeded.js            # both games' randomness: the same number, the same puzzle
+ │   ├── daily.js             # both games' days: which number is today's
++│   ├── careerPulse.js       # "Add it to your CV": the link, and the first line it carries (pure)
+ │   ├── confetti.js          # the confetti: its pieces, and where each is by when (pure)
+ │   └── appUrl.js            # canonical address + per-program share URLs
+ ├── hooks/
+diff --git a/scripts/metrics/sample.mjs b/scripts/metrics/sample.mjs
+index 4dd4df5..934d372 100644
+--- a/scripts/metrics/sample.mjs
++++ b/scripts/metrics/sample.mjs
+@@ -14,8 +14,8 @@
+  * src/metrics/model.js), so the sample does too, and the dashboard is checked
+  * against all three. A weekday rhythm, a cohort moving week by week through
+  * Data Analytics, a pace mix, installed and browser opens, and from the day
+- * counting each began, the daily games finished. Never committed to the
+- * `metrics` branch.
++ * counting each began, the daily games finished and the taps on "Add it to your
++ * CV". Never committed to the `metrics` branch.
+  */
+ import { addDays, buildFile, dayRange, STATUSES, todayUTC } from '../../src/metrics/model.js'
+ import { COLLECT_FROM } from '../../src/metrics/config.js'
+@@ -24,11 +24,12 @@ import { dashboardPassword, newLock, storedText } from './io.mjs'
+ const args = process.argv.slice(2)
+ const to = args.includes('--today') ? args[args.indexOf('--today') + 1] : todayUTC()
+ 
+-// When each set of events began, and the count of each daily game.
++// When each set of events began, and the counts of the daily games and the CV button.
+ const PROGRAM_FROM = '2026-10-04'
+ const SINGLE_FROM = '2026-10-12'
+ const SHEETS_FROM = '2026-12-23'
+ const TEAMS_FROM = '2026-12-27'
++const CV_FROM = '2026-12-28'
+ 
+ let seed = 42
+ const rand = () => ((seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32)
+@@ -76,6 +77,11 @@ dayRange(COLLECT_FROM, to).forEach((day, i) => {
+     counts['select-xi-9-of-11'] = Math.ceil((finished - full) / 2)
+     counts['select-xi-5-of-11'] = Math.floor((finished - full) / 2)
+   }
++  if (day >= CV_FROM) {
++    counts['cv-add-da-1'] = Math.round(active * 0.08 * rand())
++    counts['cv-add-da-2'] = Math.round(active * 0.05 * rand())
++    counts['cv-note-saved'] = Math.round((counts['cv-add-da-1'] + counts['cv-add-da-2']) * 0.4)
++  }
+   days[day] = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
+ })
+ const file = buildFile(days, { site: 'alxpace', updatedAt: `${addDays(to, 0)}T05:23:00Z` })
+diff --git a/src/components/MilestoneCelebration.jsx b/src/components/MilestoneCelebration.jsx
+index 14f2d10..66671d6 100644
+--- a/src/components/MilestoneCelebration.jsx
++++ b/src/components/MilestoneCelebration.jsx
+@@ -1,9 +1,11 @@
+ import { useRef, useState } from 'react'
+-import { MessagesSquare, Share2, X } from 'lucide-react'
++import { FileText, MessagesSquare, Share2, X } from 'lucide-react'
+ 
+ import Medal from './Medal'
+ import { useDialog } from '../hooks/useDialog'
+ import { useLang } from '../i18n/LanguageContext'
++import { trackAddToCv } from '../lib/analytics'
++import { CV_BUTTON, CV_NOTE, cvLink } from '../lib/careerPulse'
+ import { buildPostText, postParts } from '../lib/milestones'
+ import { shareToCommunity, shareToLinkedIn } from '../lib/share'
+ 
+@@ -68,6 +70,7 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+   }
+ 
+   const isProgramme = milestone.kind === 'programme'
++  const cv = cvLink(milestone, lang)
+ 
+   return (
+     <div
+@@ -195,17 +198,43 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+             <MessagesSquare size={15} aria-hidden="true" />
+             {t.milestoneShareCommunity}
+           </button>
++          {/*
++            A real link, unlike the two above: it copies nothing first, so there
++            is nothing to do but go. The line under the buttons says where, and
++            is read out with it.
++          */}
++          {cv ? (
++            <a
++              href={cv}
++              target="_blank"
++              rel="noopener noreferrer"
++              onClick={() => trackAddToCv(milestone)}
++              aria-describedby="milestone-cv-note"
++              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-cobalt/40 px-5 text-sm font-semibold text-cobalt-600 transition-colors hover:bg-cobalt/10 dark:border-lime/40 dark:text-lime dark:hover:bg-lime/10"
++            >
++              <FileText size={15} aria-hidden="true" />
++              {CV_BUTTON}
++            </a>
++          ) : null}
+         </div>
+ 
+         {/*
+-          The points note is a line rather than a third button. It is a reason to
+-          press one of the two above, not an action of its own — and ALX caps
++          The points note is a line rather than a button. It is a reason to
++          press the second one above, not an action of its own — and ALX caps
+           community posts at ten a month, so it says "earns Legacy Points" rather
+           than naming a figure this app cannot verify for a given learner.
+         */}
+         <p className="mt-3 text-[12px] leading-relaxed text-ink-soft dark:text-paper/60">
+           {t.milestonePointsNote}
+         </p>
++        {cv ? (
++          <p
++            id="milestone-cv-note"
++            className="mt-2 text-[12px] leading-relaxed text-ink-soft dark:text-paper/60"
++          >
++            {CV_NOTE}
++          </p>
++        ) : null}
+ 
+         <div className="mt-4 border-t border-ink/10 pt-3 dark:border-white/10">
+           <button
+diff --git a/src/components/MilestoneCelebration.test.js b/src/components/MilestoneCelebration.test.js
+index 04eae11..54b36f9 100644
+--- a/src/components/MilestoneCelebration.test.js
++++ b/src/components/MilestoneCelebration.test.js
+@@ -1,14 +1,17 @@
+ // @vitest-environment jsdom
+ import { act, createElement } from 'react'
+ import { createRoot } from 'react-dom/client'
+-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
++import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+ 
+ import { MilestoneCelebration } from './MilestoneCelebration'
++import { trackAddToCv } from '../lib/analytics'
+ import { LanguageProvider } from '../i18n/LanguageContext'
+ import { translations } from '../i18n/translations'
+ import { achievedMilestones, buildPostText } from '../lib/milestones'
+ import { SCHEDULES } from '../lib/schedule'
+ 
++vi.mock('../lib/analytics', () => ({ trackAddToCv: vi.fn() }))
++
+ /*
+   What a learner reads before posting, rendered.
+ 
+@@ -98,6 +101,45 @@ describe('the milestone dialogue', () => {
+   })
+ })
+ 
++/*
++  "Add it to your CV" opens another app, so it is a link: it can be opened in a
++  new tab by hand, and no popup blocker stands in its way.
++*/
++describe('the way from a finished module to a CV', () => {
++  const cvLink = () => container.querySelector('[role="dialog"] a')
++
++  it('is a link to CareerPulse with the first line written, and says where it goes', () => {
++    render(milestone('module:GD-3'), 'en')
++    const link = cvLink()
++    expect(link.textContent).toBe('Add it to your CV')
++    expect(link.getAttribute('target')).toBe('_blank')
++    const url = new URL(link.getAttribute('href'))
++    expect(url.origin + url.pathname).toBe('https://careerpulse-self.vercel.app/from-pace')
++    expect(new URLSearchParams(url.hash.slice(1)).get('note')).toBe(
++      'I finished Poster Design & Visual Composition at ALX, including my mastery project: Poster Design.',
++    )
++    // Read out with the link, for someone who cannot see the line below it.
++    const note = container.querySelector(`#${link.getAttribute('aria-describedby')}`)
++    expect(note.textContent).toContain('CareerPulse, a separate app')
++  })
++
++  it('counts a tap, by the module, and leaves the card open', () => {
++    const m = milestone('module:GD-3')
++    render(m, 'en')
++    cvLink().addEventListener('click', (e) => e.preventDefault())
++    expect(trackAddToCv).not.toHaveBeenCalled()
++    act(() => cvLink().click())
++    expect(trackAddToCv.mock.calls).toEqual([[m]])
++    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
++  })
++
++  it.each(['fr', 'ar'])('is not offered in %s, which CareerPulse doesn’t speak', (lang) => {
++    render(milestone('module:GD-3'), lang)
++    expect(cvLink()).toBeNull()
++    expect(container.textContent).not.toContain('CareerPulse')
++  })
++})
++
+ /*
+   Focus, while the dialogue is open and after it closes.
+ 
+diff --git a/src/lib/analytics.js b/src/lib/analytics.js
+index 75af090..6756fb8 100644
+--- a/src/lib/analytics.js
++++ b/src/lib/analytics.js
+@@ -105,3 +105,12 @@ export function trackCleanSheet(found) {
+ export function trackSelectXi(called) {
+   send(`select-xi-${called}-of-11`, { everyHit: true })
+ }
++
++/**
++ * One tap on "Add it to your CV", named by the module just finished
++ * (`cv-add-da-1`), or by the program when it is the whole of it (`cv-add-da`).
++ * Taps, not learners: someone who goes back and taps again is counted again.
++ */
++export function trackAddToCv({ code, program }) {
++  send(`cv-add-${(code ?? program).toLowerCase()}`, { everyHit: true })
++}
+diff --git a/src/lib/analytics.test.js b/src/lib/analytics.test.js
+index e666aeb..e3b5da4 100644
+--- a/src/lib/analytics.test.js
++++ b/src/lib/analytics.test.js
+@@ -1,6 +1,6 @@
+ // @vitest-environment jsdom
+ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+-import { pacingEvents, trackAppOpen, trackCleanSheet, trackPacingDaily, trackSelectXi } from './analytics'
++import { pacingEvents, trackAddToCv, trackAppOpen, trackCleanSheet, trackPacingDaily, trackSelectXi } from './analytics'
+ 
+ /*
+   The daily pacing snapshot. Program, week and pace used to be separate
+@@ -88,9 +88,26 @@ describe('a finished daily game', () => {
+     try {
+       trackCleanSheet(3)
+       trackSelectXi(11)
++      trackAddToCv({ code: 'DA-1', program: 'da' })
+       expect(hits).toHaveLength(0)
+     } finally {
+       delete window.navigator[signal]
+     }
+   })
+ })
++
++describe('a tap on "Add it to your CV"', () => {
++  it('is one event, counted every time, that says after which module', () => {
++    trackAddToCv({ code: 'DA-1', program: 'da' })
++    trackAddToCv({ code: 'DA-1', program: 'da' })
++    trackAddToCv({ code: 'GD-10', program: 'gd' })
++    // The whole program has no module code.
++    trackAddToCv({ code: null, program: 'da' })
++    expect(hits.map((u) => [u.searchParams.get('p'), u.searchParams.get('e'), u.searchParams.get('ns')])).toEqual([
++      ['cv-add-da-1', 'true', 'true'],
++      ['cv-add-da-1', 'true', 'true'],
++      ['cv-add-gd-10', 'true', 'true'],
++      ['cv-add-da', 'true', 'true'],
++    ])
++  })
++})
+diff --git a/src/lib/careerPulse.js b/src/lib/careerPulse.js
+new file mode 100644
+index 0000000..8e91749
+--- /dev/null
++++ b/src/lib/careerPulse.js
+@@ -0,0 +1,46 @@
++/**
++ * "Add it to your CV" on the medal card.
++ *
++ * It opens CareerPulse, a separate app that turns short notes about someone's
++ * work into lines for their CV, with the first note already started: "I
++ * finished SQL for Data Analytics at ALX." The learner adds what they built,
++ * and saves it there.
++ *
++ * WHAT CROSSES OVER
++ * That one sentence, and nothing about the learner. It comes after the #, which
++ * a browser never sends to a server, so it stays on the learner's device until
++ * they press Save in CareerPulse.
++ *
++ * TWO REPOS KEEP THIS WORKING
++ * CareerPulse reads `/from-pace#note=…` (src/lib/notes/fromPace.ts there), and
++ * takes whatever sentence is written here, up to 300 characters. It counts each
++ * saved note that began here as `cv-note-saved`, on the same GoatCounter site
++ * as Pace; src/metrics/model.js reads that beside the taps.
++ *
++ * ENGLISH ONLY, FOR NOW
++ * CareerPulse has no other language, and a French or Arabic button that opens
++ * an English page would let its reader down. So the words are here rather than
++ * in src/i18n/translations.js, where every string has a French and an Arabic
++ * one: those would be written, and never shown.
++ */
++
++const FROM_PACE = 'https://careerpulse-self.vercel.app/from-pace'
++
++export const CV_BUTTON = 'Add it to your CV'
++export const CV_NOTE = 'The CV button opens CareerPulse, a separate app, with your first line written.'
++
++/**
++ * The first line of the note, plainly, in the learner's own voice. They can see
++ * and change every word of it before saving.
++ *
++ * @param {import('./milestones').Milestone} milestone
++ */
++export function cvSentence({ kind, title, weeks, masteryProject }) {
++  if (kind === 'programme') return `I finished the ${weeks}-week ALX ${title} programme.`
++  return `I finished ${title} at ALX${masteryProject ? `, including my mastery project: ${masteryProject}` : ''}.`
++}
++
++/** Where the button goes for this milestone, or null when it isn't offered in `lang`. */
++export function cvLink(milestone, lang) {
++  return lang === 'en' ? `${FROM_PACE}#note=${encodeURIComponent(cvSentence(milestone))}` : null
++}
+diff --git a/src/lib/careerPulse.test.js b/src/lib/careerPulse.test.js
+new file mode 100644
+index 0000000..33b0ae4
+--- /dev/null
++++ b/src/lib/careerPulse.test.js
+@@ -0,0 +1,54 @@
++import { describe, it, expect } from 'vitest'
++import { cvLink, cvSentence } from './careerPulse'
++import { achievedMilestones } from './milestones'
++import { SCHEDULES } from './schedule'
++
++const everything = (id) => achievedMilestones(SCHEDULES[id], new Set(SCHEDULES[id].lessons.map((l) => l.id)), id)
++const all = Object.keys(SCHEDULES).flatMap(everything)
++
++describe('the first line of a note for a CV', () => {
++  it('says what was finished, plainly', () => {
++    expect(everything('da').map(cvSentence)).toEqual([
++      'I finished Data and AI Literacy Foundation at ALX.',
++      'I finished Data Analytics with Spreadsheets at ALX.',
++      'I finished SQL for Data Analytics at ALX.',
++      'I finished Power BI for Data Analytics at ALX.',
++      'I finished the 14-week ALX Data Analytics programme.',
++    ])
++  })
++
++  it('names the mastery project, where a module has one', () => {
++    const line = (id) => cvSentence(all.find((m) => m.id === id))
++    expect(line('module:CC-4')).toBe(
++      'I finished Animation & Motion Graphics Foundations at ALX, including my mastery project: Explainer Video.',
++    )
++    expect(line('programme:gd')).toBe('I finished the 32-week ALX Graphic Design programme.')
++  })
++})
++
++/*
++  What CareerPulse does with the link (startedNote in its
++  src/lib/notes/fromPace.ts): it takes `note` from what follows the #, turns
++  any run of spaces or invisible characters into one space, and stops at 300
++  characters. Every sentence has to arrive as it was written.
++*/
++describe('the link', () => {
++  const received = (href) => new URLSearchParams(new URL(href).hash.slice(1)).get('note')
++
++  it.each(all.map((m) => [m.id, m]))('carries the whole sentence for %s', (_, m) => {
++    const sentence = cvSentence(m)
++    const note = received(cvLink(m, 'en'))
++    expect(note).toBe(sentence)
++    expect(note.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 300)).toBe(sentence)
++  })
++
++  it('sends nothing to a server: the sentence comes after the #', () => {
++    const url = new URL(cvLink(all[0], 'en'))
++    expect(url.protocol).toBe('https:')
++    expect(url.pathname + url.search).toBe('/from-pace')
++  })
++
++  it.each(['fr', 'ar'])('is not offered in %s', (lang) => {
++    expect(cvLink(all[0], lang)).toBeNull()
++  })
++})
+diff --git a/src/lib/milestones.js b/src/lib/milestones.js
+index 3ae0f0b..1dc9bbf 100644
+--- a/src/lib/milestones.js
++++ b/src/lib/milestones.js
+@@ -114,8 +114,8 @@ export function achievedMilestones(schedule, completedSet, programId = 'da') {
+       kind: 'programme',
+       program: programId,
+       code: null,
+-      // The localised program name is applied where the text is built; this
+-      // is only the English fallback, used for nothing a learner reads.
++      // The English name. A post uses the localised one, applied where its text
++      // is built; the line for a CV is English, and uses this (careerPulse.js).
+       title: PROGRAM_TITLES[programId] ?? PROGRAM_TITLES.da,
+       // The programme's length, as the picker and the roadmap state it. Not
+       // weeks.length: Graphic Design's half week and the buffer that starts
+diff --git a/src/metrics/dashboard/Dashboard.jsx b/src/metrics/dashboard/Dashboard.jsx
+index 86e9147..2d3559d 100644
+--- a/src/metrics/dashboard/Dashboard.jsx
++++ b/src/metrics/dashboard/Dashboard.jsx
+@@ -8,7 +8,7 @@ import logo from '../../assets/alx/header-logo.svg'
+ import { useLocalStorage } from '../../hooks/useLocalStorage.js'
+ import { isLocked, keyFor, unlock } from '../lock.js'
+ import { APP_URL, DATA_URL } from '../config.js'
+-import { addDays, byWeek, change, gameSince, lastCompleteDay, mostBehindWeek, readFile, series, shownVisits, summarize, visitKinds, weekdayPattern, STATUSES } from '../model.js'
++import { addDays, byWeek, change, countedSince, lastCompleteDay, mostBehindWeek, readFile, series, shownVisits, summarize, visitKinds, weekdayPattern, STATUSES } from '../model.js'
+ import { DailyActiveChart, Legend, MeterDial, PaceDial, PaceMixChart, Sparkline, WeeksChart } from './charts.jsx'
+ import { fmtChange, fmtDay, fmtInt, fmtPct } from './format.js'
+ import { LIME, PACE, PACE_ORDER } from './palette.js'
+@@ -497,14 +497,20 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+     const hasPrior = addDays(from, -length) >= first
+     const weekAgo = addDays(from, -7)
+     const weekBefore = weekAgo >= first ? series(file.days, weekAgo, weekAgo, PROGRAM)[0].active : null
+-    // Counting each game began long after the first day on record, so its
+-    // comparison has a start of its own.
+-    const game = (key) => {
+-      const since = gameSince(file.days, key)
+-      const delta = since && addDays(from, -length) >= since ? change(s[key].finished, prior[key].finished) : null
+-      return { ...s[key], since, delta }
++    // Counting each game and each step towards a CV began long after the first
++    // day on record, so its comparison has a start of its own.
++    const tally = (count) => {
++      const since = countedSince(file.days, count)
++      const delta = since && addDays(from, -length) >= since ? change(count(s), count(prior)) : null
++      return { n: count(s), since, delta }
+     }
+-    return { rows, s, prior, weeks, paceFrom, hasPrior, weekBefore, win, chartRows, sheets: game('sheets'), teams: game('teams') }
++    const tallies = {
++      sheets: tally((d) => d.sheets.finished),
++      teams: tally((d) => d.teams.finished),
++      taps: tally((d) => d.cv.taps),
++      saved: tally((d) => d.cv.saved),
++    }
++    return { rows, s, prior, weeks, paceFrom, hasPrior, weekBefore, win, chartRows, tallies }
+   }, [file, from, to, length, bounds.first, bounds.last])
+ 
+   const { s, prior, rows, win } = data
+@@ -534,7 +540,7 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+   const learnersChange = data.hasPrior ? change(s.learnerDays, prior.learnerDays) : null
+   const visitsChange = data.hasPrior ? change(s.visits, prior.visits) : null
+   // "Compared with" only when something on the page is.
+-  const compared = learnersChange != null || visitsChange != null || data.sheets.delta != null || data.teams.delta != null || (data.hasPrior && priorPaceAll > 0)
++  const compared = learnersChange != null || visitsChange != null || Object.values(data.tallies).some((t) => t.delta != null) || (data.hasPrior && priorPaceAll > 0)
+   const peakDays = s.peak ? rows.filter((r) => r.active === s.peak.active).length : 0
+   const learnersText = oneDay ? plural(s.learnerDays, 'learner', 'learners') : plural(s.learnerDays, 'learner-day', 'learner-days')
+   const shown = shownVisits(s.paths, GOATCOUNTER_LISTED)
+@@ -543,6 +549,10 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+     s.sheets.finished > 0 && plural(s.sheets.finished, 'Clean Sheet', 'Clean Sheets'),
+     s.teams.finished > 0 && plural(s.teams.finished, 'Select XI team', 'Select XI teams'),
+   ].filter(Boolean)
++  const cvSteps = [
++    s.cv.taps > 0 && plural(s.cv.taps, 'CV tap', 'CV taps'),
++    s.cv.saved > 0 && plural(s.cv.saved, 'CV note', 'CV notes'),
++  ].filter(Boolean)
+   const picked = win.context ? { from, to } : null
+   const pickDay = (day) => onSelect({ from: day, to: day })
+   const chartHint = win.context
+@@ -612,7 +622,8 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+             <p>
+               A visit is anything GoatCounter recorded for Pace: each time the app is opened (the page view), how it was opened (from the home
+               screen or in a browser), and, once a day for each learner, their week and pace. Opens from one browser within 8 hours of each
+-              other count once. The daily games finished are left out: they have numbers of their own, below.
++              other count once. The daily games finished and the taps on “Add it to your CV” are left out: they have numbers of their own,
++              below.
+             </p>
+             <p>
+               So one learner’s first open of the day makes three visits (four or five with the app before 11 October)
+@@ -633,6 +644,11 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+                   less the <Em>{finishedGames.join(' and ')}</Em> finished
+                 </>
+               )}
++              {cvSteps.length > 0 && (
++                <>
++                  {finishedGames.length > 0 ? ', and' : ' less'} the <Em>{cvSteps.join(' and ')}</Em>
++                </>
++              )}
+               . “N out of M visits shown” there means the visits on the {GOATCOUNTER_LISTED} paths it lists out of them all.{' '}
+               {lastCutShort
+                 ? `Counted to ${updated} West Africa Time, when these numbers were collected; GoatCounter’s ${fmtDay(to, { day: 'numeric', month: 'short' })} runs on to 01:00 there, and the morning’s numbers add its last hour.`
+@@ -732,7 +748,9 @@ function Report({ file, view, bounds, onSelect, askedPast, focus }) {
+         </div>
+       </section>
+ 
+-      <DailyGames sheets={data.sheets} teams={data.teams} days={{ from, to, period }} />
++      <DailyGames sheets={{ ...s.sheets, ...data.tallies.sheets }} teams={{ ...s.teams, ...data.tallies.teams }} days={{ from, to, period }} />
++
++      <AddedToCv taps={data.tallies.taps} saved={data.tallies.saved} days={{ from, to, period }} />
+ 
+       <Question
+         number="01"
+@@ -999,14 +1017,14 @@ function DailyGames({ sheets, teams, days }) {
+   return (
+     <section className="pulse-card mt-5" aria-label="Daily games">
+       <div className="grid gap-10 lg:grid-cols-2 lg:gap-8">
+-        <Game
++        <Tally
+           label="Clean Sheets finished"
+           {...sheets}
+           days={days}
+           all={['All three mistakes found', sheets.solved]}
+           part={['Mistakes found', sheets.mistakes]}
+         />
+-        <Game
++        <Tally
+           label="Select XI teams finished"
+           {...teams}
+           days={days}
+@@ -1037,18 +1055,53 @@ function DailyGames({ sheets, teams, days }) {
+   )
+ }
+ 
++/** Learners sent on from a finished module to CareerPulse: not part of the visits either. */
++function AddedToCv({ taps, saved, days }) {
++  return (
++    <section className="pulse-card mt-5" aria-label="Add it to your CV">
++      <div className="grid gap-10 lg:grid-cols-2 lg:gap-8">
++        <Tally label="Taps on “Add it to your CV”" {...taps} did="Tapped" days={days} />
++        <Tally label="Notes saved in CareerPulse" {...saved} did="Saved" days={days} />
++      </div>
++      <div className="mt-8 border-t border-white/[0.08] pt-5">
++        <h3 className="text-sm font-semibold text-white">What is counted</h3>
++        <div className="mt-3 grid gap-x-8 gap-y-3 text-sm leading-relaxed text-[#A9B3D6] lg:grid-cols-2">
++          <div className="space-y-3">
++            <p>
++              Finishing a module opens a card with its medal. With Pace in English, the card offers “Add it to your CV”: it opens CareerPulse,
++              a separate app, with the first line of a note already written.
++            </p>
++            <p>Every tap is counted, so these are taps, not learners: one who goes back and taps again counts twice.</p>
++          </div>
++          <div className="space-y-3 lg:ps-8">
++            <p>
++              A note counts when it began with that button and is saved in CareerPulse, which can be on a later day than its tap. Neither
++              number says who, or what was written.
++            </p>
++            <p>
++              They aren’t in the visits above, so GoatCounter’s own total is higher by both. Its page lists the taps by module: cv-add-da-1 is
++              the first.
++            </p>
++          </div>
++        </div>
++      </div>
++    </section>
++  )
++}
++
+ /**
+- * One daily game. `since` is the first day one was counted. Learners could play
+- * before that, so earlier days show no number, never a 0 that says nobody did.
++ * One count that began long after the others: a daily game, or a step towards a
++ * CV. `since` is the first day one was counted. Learners could do it before
++ * that, so earlier days show no number, never a 0 that says nobody did.
+  */
+-function Game({ label, finished, since, delta, days: { from, to, period }, all, part }) {
++function Tally({ label, n, since, delta, did = 'Finished', days: { from, to, period }, all, part }) {
+   const counted = since != null && since <= to
+   const first = since && fmtDay(since, { day: 'numeric', month: 'short', year: 'numeric' })
+   return (
+     <section className="min-w-0 border-white/[0.08] lg:[&+&]:border-s lg:[&+&]:ps-8" aria-label={label}>
+       <p className="pulse-label">{label}</p>
+       <div className="mt-4 flex flex-wrap items-end gap-3">
+-        <p className="text-6xl font-semibold leading-none tracking-tight text-white sm:text-7xl">{counted ? fmtInt(finished) : '–'}</p>
++        <p className="text-6xl font-semibold leading-none tracking-tight text-white sm:text-7xl">{counted ? fmtInt(n) : '–'}</p>
+         <Delta value={delta} />
+       </div>
+       <p className="mt-3 text-sm text-[#A9B3D6]">
+@@ -1058,14 +1111,14 @@ function Game({ label, finished, since, delta, days: { from, to, period }, all,
+             ? `The first was counted later, on ${first}.`
+             : from < since
+               ? `Since the first was counted, on ${first}`
+-              : `Finished ${period}`}
++              : `${did} ${period}`}
+       </p>
+-      {finished > 0 && (
++      {all && n > 0 && (
+         <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-white/[0.08] pt-4">
+           <div>
+             <dt className="text-xs text-[#A9B3D6]">{all[0]}</dt>
+             <dd className="mt-1 text-xl font-semibold text-white">
+-              {fmtInt(all[1])} <span className="ms-0.5 text-xs font-normal text-[#A9B3D6]">{fmtPct(all[1] / finished)}</span>
++              {fmtInt(all[1])} <span className="ms-0.5 text-xs font-normal text-[#A9B3D6]">{fmtPct(all[1] / n)}</span>
+             </dd>
+           </div>
+           <div>
+diff --git a/src/metrics/dashboard/games.test.jsx b/src/metrics/dashboard/games.test.jsx
+index 7f94e50..e35d314 100644
+--- a/src/metrics/dashboard/games.test.jsx
++++ b/src/metrics/dashboard/games.test.jsx
+@@ -54,6 +54,50 @@ const card = (label) => container.querySelector(`section[aria-label="${label}"]`
+ /** A card's big number, then its smaller ones. */
+ const figures = (label) => [card(label).querySelector('.text-6xl'), ...card(label).querySelectorAll('dd')].map((el) => el.textContent)
+ 
++/*
++  "Add it to your CV" on the medal card, and the notes that became. The same
++  rules: numbers of their own, and no 0 for days before they were counted.
++*/
++describe('the steps towards a CV on the dashboard', () => {
++  const CV_DAYS = {
++    ...DAYS,
++    '2026-12-24': { ...DAYS['2026-12-24'], 'cv-add-da-1': 3, 'cv-add-da-2': 1 },
++    '2026-12-25': { ...DAYS['2026-12-25'], 'cv-add-da-1': 1, 'cv-note-saved': 2 },
++    '2026-12-26': { ...DAYS['2026-12-26'], 'cv-add-da': 1 },
++  }
++
++  it('are two numbers of their own, left out of the visits', async () => {
++    await open('?range=all', CV_DAYS)
++    expect(figures('Taps on “Add it to your CV”')).toEqual(['6'])
++    expect(card('Taps on “Add it to your CV”').textContent).toContain('Since the first was counted, on 24 Dec 2026')
++    expect(figures('Notes saved in CareerPulse')).toEqual(['2'])
++    expect(card('Notes saved in CareerPulse').textContent).toContain('Since the first was counted, on 25 Dec 2026')
++    expect(figures('Visits')).toEqual(['175', '70', '70', '35'])
++    expect(card('Visits').textContent).toContain('less the 10 Clean Sheets and 7 Select XI teams finished, and the 6 CV taps and 2 CV notes. “N out of M')
++  })
++
++  it('say what was done in the days picked, and compare them with days that were counted', async () => {
++    await open('?from=2026-12-25&to=2026-12-25', CV_DAYS)
++    expect(card('Taps on “Add it to your CV”').textContent).toContain('1↓ 75%Tapped on Friday 25 Dec')
++    expect(card('Notes saved in CareerPulse').textContent).toContain('2Saved on Friday 25 Dec')
++    await act(async () => root.unmount())
++    root = createRoot(container)
++    // A day with a tap and nothing else to leave out.
++    await open('?from=2026-12-21&to=2026-12-21', { ...DAYS, '2026-12-21': { ...learners(5), 'cv-add-da-1': 1 } })
++    expect(card('Visits').textContent).toContain('the total at the top of its page less the 1 CV tap. “N out of M')
++  })
++
++  it('show no number for days before they were counted', async () => {
++    await open('?from=2026-12-20&to=2026-12-22', CV_DAYS)
++    expect(figures('Taps on “Add it to your CV”')).toEqual(['–'])
++    expect(card('Taps on “Add it to your CV”').textContent).toContain('The first was counted later, on 24 Dec 2026.')
++    await act(async () => root.unmount())
++    root = createRoot(container)
++    await open('?range=all')
++    expect(card('Notes saved in CareerPulse').textContent).toContain('None counted yet.')
++  })
++})
++
+ describe('the daily games on the dashboard', () => {
+   it('have numbers of their own, left out of the visits', async () => {
+     await open('?range=all')
+diff --git a/src/metrics/metrics.test.js b/src/metrics/metrics.test.js
+index 38150fd..9839656 100644
+--- a/src/metrics/metrics.test.js
++++ b/src/metrics/metrics.test.js
+@@ -3,9 +3,9 @@ import {
+   addDays,
+   buildFile,
+   collectDue,
++  countedSince,
+   dayRange,
+   digestDue,
+-  gameSince,
+   hitsToDays,
+   isDay,
+   lastCompleteDay,
+@@ -264,8 +264,8 @@ describe('a stretch of days', () => {
+     expect(s.sheets).toEqual({ finished: 8, solved: 5, mistakes: 17 })
+     expect(before.sheets).toEqual({ finished: 0, solved: 0, mistakes: 0 })
+     expect({ ...s, sheets: null }).toEqual({ ...before, sheets: null })
+-    expect(gameSince(played, 'sheets')).toBe('2026-10-06')
+-    expect(gameSince(days, 'sheets')).toBeNull()
++    expect(countedSince(played, (d) => d.sheets.finished)).toBe('2026-10-06')
++    expect(countedSince(days, (d) => d.sheets.finished)).toBeNull()
+   })
+ 
+   it('counts finished Select XI teams on their own too, without their goalkeepers', () => {
+@@ -281,12 +281,29 @@ describe('a stretch of days', () => {
+     expect(s.sheets.finished).toBe(1)
+     expect(before.teams).toEqual({ finished: 0, full: 0, called: 0 })
+     expect({ ...s, sheets: null, teams: null }).toEqual({ ...before, sheets: null, teams: null })
+-    expect(gameSince(played, 'teams')).toBe('2026-10-06')
+-    expect(gameSince(played, 'sheets')).toBe('2026-10-07')
++    expect(countedSince(played, (d) => d.teams.finished)).toBe('2026-10-06')
++    expect(countedSince(played, (d) => d.sheets.finished)).toBe('2026-10-07')
+     // Nothing else is taken for one: it stays among the visits, where it would be seen.
+     expect(readDay({ 'select-xi-12-of-11': 1, 'select-xi-0-of-11': 1, 'select-xi': 1 })).toMatchObject({ visits: 3, teams: { finished: 0 } })
+   })
+ 
++  it('counts taps on "Add it to your CV" and the notes they became on their own too', () => {
++    const tapped = {
++      ...days,
++      '2026-10-06': { ...days['2026-10-06'], 'cv-add-da-1': 4, 'cv-add-gd-10': 1, 'cv-add-da': 2 },
++      // Notes saved the day after their taps.
++      '2026-10-07': { 'cv-note-saved': 3 },
++    }
++    const before = summarize(series(days, '2026-10-05', '2026-10-08'))
++    const s = summarize(series(tapped, '2026-10-05', '2026-10-08'))
++    expect(s.cv).toEqual({ taps: 7, saved: 3 })
++    expect(before.cv).toEqual({ taps: 0, saved: 0 })
++    expect({ ...s, cv: null }).toEqual({ ...before, cv: null })
++    expect(countedSince(tapped, (d) => d.cv.taps)).toBe('2026-10-06')
++    expect(countedSince(tapped, (d) => d.cv.saved)).toBe('2026-10-07')
++    expect(readDay({ 'cv-add-xx-1': 1, 'cv-add-': 1, 'cv-note': 1 })).toMatchObject({ visits: 3, cv: { taps: 0, saved: 0 } })
++  })
++
+   it('counts learner-days over every day in it, empty days too', () => {
+     const s = summarize(series(days, '2026-10-05', '2026-10-08'))
+     expect(s.days).toBe(4)
+@@ -450,11 +467,11 @@ describe('the Friday digest', () => {
+     expect(JSON.stringify(msg)).toContain('counted from 2 Oct 2026 to Tuesday 13 Oct')
+   })
+ 
+-  it('leaves the daily games finished out of its visits, and says so', () => {
+-    const played = { ...days, '2026-10-12': { ...days['2026-10-12'], 'clean-sheet-found-3': 7, 'select-xi-11-of-11': 4 } }
++  it('leaves the daily games finished and the steps towards a CV out of its visits, and says so', () => {
++    const played = { ...days, '2026-10-12': { ...days['2026-10-12'], 'clean-sheet-found-3': 7, 'select-xi-11-of-11': 4, 'cv-add-da-1': 3, 'cv-note-saved': 2 } }
+     const d = weeklyDigest(played, '2026-10-16')
+     expect(d).toEqual(weeklyDigest(days, '2026-10-16'))
+-    expect(digestMessage(d).blocks.at(-1).elements[0].text).toMatch(/^Visits are every page view and event GoatCounter recorded, except finished daily games \(Clean Sheet and Select XI\), counted from /)
++    expect(digestMessage(d).blocks.at(-1).elements[0].text).toMatch(/^Visits are every page view and event GoatCounter recorded, except finished daily games \(Clean Sheet and Select XI\) and steps towards a CV, counted from /)
+   })
+ 
+   it('says where the total stops, not "so far", when collecting stopped before the week ended', () => {
+diff --git a/src/metrics/model.js b/src/metrics/model.js
+index 2b10ab5..93693a2 100644
+--- a/src/metrics/model.js
++++ b/src/metrics/model.js
+@@ -15,8 +15,10 @@
+  * GoatCounter visits: opens by one browser within 8 hours count once.
+  * `clean-sheet-found-3` is a daily puzzle finished, with how many of its
+  * three mistakes were found, and `select-xi-7-of-11` a daily SQL game finished,
+- * with how many of the eleven were in the team: numbers of their own, never
+- * part of the visits.
++ * with how many of the eleven were in the team. `cv-add-da-1` is a tap on "Add
++ * it to your CV" after finishing DA-1, and `cv-note-saved` a note that began
++ * with that button and was saved in CareerPulse, which sends it. All of these are
++ * numbers of their own, never part of the visits.
+  *
+  * THE STORED FILE (metrics.json on the `metrics` branch)
+  *   { version: 1, site, updatedAt, firstDay, lastDay,
+@@ -31,6 +33,10 @@ export const STATUSES = ['behind', 'on-track', 'ahead']
+ const SHEET = /^clean-sheet-found-([0-3])$/
+ /** A finished daily Select XI, by how many were in the team: the goalkeeper, then up to ten called up. */
+ const TEAM = /^select-xi-([1-9]|1[01])-of-11$/
++/** A tap on "Add it to your CV", by the module finished, or by the program for the whole of it. */
++const CV_TAP = /^cv-add-(da|cc|gd)(-\d+)?$/
++/** A note begun with that button and saved in CareerPulse, a separate app. */
++const CV_SAVED = 'cv-note-saved'
+ 
+ /* ---------- dates: 'YYYY-MM-DD' strings, computed in UTC ---------- */
+ 
+@@ -211,6 +217,7 @@ export function readDay(counts = {}, program = 'da') {
+   const paths = {}
+   const sheets = { finished: 0, solved: 0, mistakes: 0 }
+   const teams = { finished: 0, full: 0, called: 0 }
++  const cv = { taps: 0, saved: 0 }
+   for (const [key, n] of Object.entries(counts)) {
+     const found = SHEET.exec(key)?.[1]
+     if (found) {
+@@ -226,6 +233,14 @@ export function readDay(counts = {}, program = 'da') {
+       teams.called += (Number(inTeam) - 1) * n
+       continue
+     }
++    if (CV_TAP.test(key)) {
++      cv.taps += n
++      continue
++    }
++    if (key === CV_SAVED) {
++      cv.saved += n
++      continue
++    }
+     paths[key] = n
+     const m = weekRe.exec(key)
+     if (!m) continue
+@@ -240,8 +255,9 @@ export function readDay(counts = {}, program = 'da') {
+   return {
+     active: Object.values(weeks).reduce((a, b) => a + b, 0),
+     // GoatCounter's own count: every path's visits, events included, all but
+-    // the finished daily games. They came five months into the count, and left
+-    // in, they would read as more visits rather than as themselves.
++    // the finished daily games and the steps towards a CV. They came five months
++    // into the count, and left in, they would read as more visits rather than as
++    // themselves.
+     visits: Object.values(paths).reduce((a, b) => a + b, 0),
+     paths,
+     // Daily Clean Sheets finished, how many of those had all three mistakes
+@@ -252,6 +268,9 @@ export function readDay(counts = {}, program = 'da') {
+     // players called up in all of them, goalkeepers left out: the same three
+     // numbers as in a learner's own record.
+     teams,
++    // Taps on "Add it to your CV", and the notes those became. Not learners:
++    // one may tap twice, or save the next day.
++    cv,
+     status,
+     weeks,
+     weekStatus,
+@@ -311,6 +330,7 @@ export function summarize(rows) {
+       full: sum(rows, (r) => r.teams.full),
+       called: sum(rows, (r) => r.teams.called),
+     },
++    cv: { taps: sum(rows, (r) => r.cv.taps), saved: sum(rows, (r) => r.cv.saved) },
+     learnerDays,
+     peak: peak && peak.active > 0 ? { day: peak.day, active: peak.active } : null,
+     // Unique learners: nothing identifies a learner from one day to the next,
+@@ -400,10 +420,13 @@ export function visitKinds(paths) {
+   return kinds
+ }
+ 
+-/** The first day on record with a finished `game` (`sheets` or `teams`), or null when none has been counted. */
+-export const gameSince = (days, game) =>
++/**
++ * The first day on record on which `count` found anything, or null when none
++ * has: `countedSince(days, (d) => d.sheets.finished)`.
++ */
++export const countedSince = (days, count) =>
+   Object.keys(days)
+-    .filter((day) => readDay(days[day])[game].finished > 0)
++    .filter((day) => count(readDay(days[day])) > 0)
+     .sort()[0] ?? null
+ 
+ /** The change from `before` to `after` as a fraction (0.12 = +12%); null with nothing before. */
+diff --git a/src/metrics/slack.js b/src/metrics/slack.js
+index 6daecee..367fe76 100644
+--- a/src/metrics/slack.js
++++ b/src/metrics/slack.js
+@@ -101,7 +101,7 @@ export function digestMessage(d) {
+         elements: [
+           {
+             type: 'mrkdwn',
+-            text: `Visits are every page view and event GoatCounter recorded, except finished daily games (Clean Sheet and Select XI), counted from ${since} to ${fmtDay(d.through, { weekday: 'long', day: 'numeric', month: 'short' })}; a learner-day is one learner on one day they opened Pace. The dashboard explains these and unique learners. Learners who opt out of tracking are not counted.`,
++            text: `Visits are every page view and event GoatCounter recorded, except finished daily games (Clean Sheet and Select XI) and steps towards a CV, counted from ${since} to ${fmtDay(d.through, { weekday: 'long', day: 'numeric', month: 'short' })}; a learner-day is one learner on one day they opened Pace. The dashboard explains these and unique learners. Learners who opt out of tracking are not counted.`,
+           },
+         ],
+       },
+-- 
+2.43.0
+
