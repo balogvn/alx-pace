@@ -1,8 +1,14 @@
 .gutter { padding-inline: max(5vw, 16px, env(safe-area-inset-left, 0px)) max(5vw, 16px, env(safe-area-inset-right, 0px)); }
 .wide { max-width: 1160px; margin-inline: auto; }
-.hero { margin-top: calc(-1 * env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); overflow: hidden; }
+.hero { position: relative; margin-top: calc(-1 * env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); overflow: hidden; }
 .hero-in { position: relative; padding-block: 26px 18px; }
-.hero h1 { font-size: clamp(30px, 5.2vw, 46px); line-height: 1.08; letter-spacing: -0.015em; padding-inline-end: 124px; text-wrap: balance; }
+.hero h1 { font-size: clamp(30px, 5.2vw, 46px); line-height: 1.08; letter-spacing: -0.015em; text-wrap: balance; }
+/* Room for the medal, which the words run round. */
+.hero-in::before { content: ''; float: inline-end; width: 116px; height: 124px; }
+/* Pace celebrates nothing as a page loads, so here the medal only drops in. */
+.hero :is(.burst, .medal-rays, .medal-ring) { display: none; }
+/* "Catch up now" stops short of the bar that stays at the top. */
+html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + 68px); }
 /* The medal hangs from the very top of the screen, under a phone's status bar. */
 .hero .medal { width: 104px; height: 139.5px; inset-inline-end: 0; }
 .hero .medal-cut { clip-path: inset(-70px -40px -40px); }
@@ -15,10 +21,12 @@ body::before { content: ''; position: fixed; inset: 0 0 auto; height: env(safe-a
   .moment { display: grid; grid-template-columns: minmax(0, 210px) minmax(0, 1fr); gap: 28px; align-items: start; }
   .moment > :last-child { margin-top: 0; }
   .hero .medal { width: 118px; height: 158.2px; }
+  .hero-in::before { width: 134px; height: 142px; }
 }
 @media (min-width: 1040px) {
-  .moments { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; }
-  .moment { display: grid; grid-template-rows: subgrid; grid-row: span 2; gap: 0; align-content: start; }
+  .moments { grid-template: 'nudge tick' auto 'nudge week' auto 'know module' auto / minmax(0, 1fr) minmax(0, 1fr); gap: 44px 56px; align-items: start; }
+  .at-nudge { grid-area: nudge; } .at-tick { grid-area: tick; } .at-week { grid-area: week; } .at-module { grid-area: module; } .at-know { grid-area: know; }
   .hero-in { padding-block: 44px 26px; }
   .hero .medal { width: 126px; height: 169px; }
+  .hero-in::before { width: 146px; height: 136px; }
 }

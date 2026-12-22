@@ -1,0 +1,1707 @@
+From 29a487bab6437caabdd00c67d972e0506052659b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 18:43:14 +0000
+Subject: [PATCH] Livelier moments, and the catch-up nudge in ALX's colours
+
+Ticking a lesson, finishing a week and finishing a module are each marked
+once, as they happen: the box jumps and its tick is drawn, the week's number
+flips over into a green tick, and a medal with the module's code drops into
+the card that offers the LinkedIn post. Each throws confetti in ALX's
+colours, drawn on one canvas that takes no room outside its moment. Nothing
+plays as Pace opens, nothing loops, and reduced motion stills it all.
+
+The catch-up nudge, which holds the two games, was amber, the colour of
+graded tests. It is now cobalt with lime, and "Catch up first" matches it.
+
+The finished-module card scrolls. On small phones its title and X were above
+the top of the screen, out of reach.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
+---
+ src/App.a11y.test.js                    |  15 +-
+ src/App.catchUp.test.js                 |   2 +-
+ src/App.moments.test.js                 | 176 ++++++++++
+ src/components/AlreadyStartedCard.jsx   |   2 +-
+ src/components/Burst.jsx                |  92 +++++
+ src/components/CurrentFocusCard.jsx     |  68 +++-
+ src/components/ForecastCard.jsx         |   4 +-
+ src/components/GameRow.jsx              |   6 +-
+ src/components/LessonRow.jsx            |  10 +-
+ src/components/Medal.jsx                |  86 +++++
+ src/components/MilestoneCelebration.jsx |  18 +-
+ src/components/PaceStatusCard.jsx       |  27 +-
+ src/components/PaceStatusCard.test.js   |   5 +-
+ src/components/WeekAccordion.jsx        |  65 ++--
+ src/hooks/useDialog.js                  |   3 +-
+ src/hooks/useWentUp.js                  |  15 +
+ src/index.css                           | 447 +++++++++++++++++++++++-
+ src/lib/confetti.js                     | 103 ++++++
+ src/lib/confetti.test.js                |  50 +++
+ tailwind.config.js                      |   4 +
+ 20 files changed, 1121 insertions(+), 77 deletions(-)
+ create mode 100644 src/App.moments.test.js
+ create mode 100644 src/components/Burst.jsx
+ create mode 100644 src/components/Medal.jsx
+ create mode 100644 src/hooks/useWentUp.js
+ create mode 100644 src/lib/confetti.js
+ create mode 100644 src/lib/confetti.test.js
+
+diff --git a/src/App.a11y.test.js b/src/App.a11y.test.js
+index db02292..3064ff5 100644
+--- a/src/App.a11y.test.js
++++ b/src/App.a11y.test.js
+@@ -172,22 +172,23 @@ describe('a setup step hands focus to the heading of the card that replaces it',
+ })
+ 
+ describe('every focus ring can be seen', () => {
+-  it('draws a roadmap week’s ring inside its card, which clips anything outside', () => {
++  it('draws a roadmap week’s ring inside its card, along the card’s curve', () => {
+     render({ program: 'da', startDate: iso(-24), 'alx-celebrated': allCelebrated })
+     const weeks = [...container.querySelectorAll('button[aria-controls^="week-panel-"]')]
+     expect(weeks).toHaveLength(SCHEDULES.da.weeks.length)
+     for (const week of weeks) {
+-      expect(week.closest('.alx-card').classList).toContain('overflow-hidden')
+       expect(week.classList).toContain('focus-visible:outline-offset-[-3px]')
+-      // The card's corner, so the ring follows the curve that clips it; an
+-      // open week's header has square bottom corners above its lessons.
++      // The card's corner, so the ring follows its curve; an open week's
++      // header has square bottom corners above its lessons.
+       const open = week.getAttribute('aria-expanded') === 'true'
+       expect(week.classList).toContain(open ? 'rounded-t-[15px]' : 'rounded-[15px]')
+     }
+   })
+ 
+-  it('turns the ring lime on navy surfaces, in the light theme too', () => {
+-    expect(css).toMatch(/:where\(\.on-navy\) :focus-visible\s*\{\s*outline-color:\s*#c4e878;?\s*\}/)
++  it('turns the ring lime on navy and cobalt surfaces, in the light theme too', () => {
++    expect(css).toMatch(
++      /:where\(\.on-navy, \.on-cobalt\) :focus-visible\s*\{\s*outline-color:\s*#c4e878;?\s*\}/,
++    )
+     render({ program: 'da', startDate: iso(-24), 'alx-celebrated': allCelebrated })
+     expect(hero().classList).toContain('on-navy')
+   })
+@@ -216,7 +217,7 @@ describe('native controls follow the app’s theme, not the phone’s', () => {
+   })
+ 
+   it('is dark on navy surfaces, whose date editor sits on navy in both themes', () => {
+-    expect(rule('.on-navy')).toMatch(/color-scheme:\s*dark;/)
++    expect(rule('.on-navy,\n  .on-cobalt')).toMatch(/color-scheme:\s*dark;/)
+   })
+ })
+ 
+diff --git a/src/App.catchUp.test.js b/src/App.catchUp.test.js
+index 1917c19..6902ba8 100644
+--- a/src/App.catchUp.test.js
++++ b/src/App.catchUp.test.js
+@@ -226,7 +226,7 @@ describe('the roadmap marks the weeks gone by that still have items open', () =>
+     [...region(en.fullCurriculumAria).querySelectorAll('button[aria-controls^="week-panel-"]')].find(
+       (b) => b.querySelector('p')?.textContent === label,
+     )
+-  const tile = (row) => row.querySelector('span')
++  const tile = (row) => row.querySelector('.h-8.w-8')
+   /** A row's chips as a learner sees them: none held unseen, each wording once. */
+   const chips = (row) =>
+     [...row.querySelectorAll('.alx-chip:not([aria-hidden="true"])')].map((chip) => {
+diff --git a/src/App.moments.test.js b/src/App.moments.test.js
+new file mode 100644
+index 0000000..590838c
+--- /dev/null
++++ b/src/App.moments.test.js
+@@ -0,0 +1,176 @@
++// @vitest-environment jsdom
++import { act, createElement } from 'react'
++import { createRoot } from 'react-dom/client'
++import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
++
++import App from './App'
++import { LanguageProvider } from './i18n/LanguageContext'
++import { translations } from './i18n/translations'
++import { BURSTS } from './lib/confetti'
++import { toISODateString } from './lib/pacing'
++import { SCHEDULES } from './lib/schedule'
++
++/*
++  A lesson ticked, a week finished, a module finished: each is marked as it
++  happens, and only then.
++
++  Every finished lesson is drawn ticked on every visit, and the same lesson is
++  in the checklist and in the roadmap. A mark that went with being ticked, and
++  not with the tick, would set off the whole page each time Pace opened.
++
++  jsdom plays no animation and draws no canvas. These look for the classes that
++  start the one, and count the calls that make the other.
++*/
++
++const en = translations.en
++const da = SCHEDULES.da
++const iso = (offsetDays) => {
++  const d = new Date()
++  d.setDate(d.getDate() + offsetDays)
++  return toISODateString(d)
++}
++const upTo = (week) => da.lessons.filter((l) => l.week <= week).map((l) => l.id)
++const MARKS =
++  '.pop-box, .pop-tick, .pop-week, .pop-count, .pop-line, .sweep, .sweep-bar, .flare, .burst'
++
++let container
++let root
++
++beforeEach(() => {
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true
++  window.localStorage.clear()
++  container = document.createElement('div')
++  document.body.appendChild(container)
++})
++
++afterEach(() => {
++  if (root) act(() => root.unmount())
++  root = null
++  container.remove()
++  vi.useRealTimers()
++  vi.restoreAllMocks()
++  delete window.matchMedia
++})
++
++/** A Data Analytics learner in Week 4, which has two lessons, with these ticked. */
++function render(done) {
++  window.localStorage.setItem('program', 'da')
++  window.localStorage.setItem('startDate', iso(-24))
++  window.localStorage.setItem('completedLessons', JSON.stringify(done))
++  window.localStorage.setItem('alx-celebrated', '["module:DA-1"]')
++  root = createRoot(container)
++  act(() => {
++    root.render(createElement(LanguageProvider, null, createElement(App)))
++  })
++}
++
++const region = (name) => container.querySelector(`main > section[aria-label="${name}"]`)
++const focus = () => region(en.focusAria(en.weekRange(4, 4)))
++const roadmap = () => region(en.fullCurriculumAria)
++const marks = (within = container) => [...within.querySelectorAll(MARKS)]
++const box = (within, n) => within.querySelectorAll('[role="checkbox"]')[n]
++const click = (el) => act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })))
++const [first] = da.lessons.filter((l) => l.week === 4).map((l) => l.id)
++const week5 = da.lessons.filter((l) => l.week === 5).map((l) => l.id)
++
++describe('what is marked as it happens', () => {
++  it('is nothing as the page opens, however much is done', () => {
++    render(upTo(4))
++    expect(container.querySelectorAll('[aria-checked="true"]').length).toBeGreaterThan(0)
++    expect(marks()).toEqual([])
++  })
++
++  it('is a tick, on its own row and the count, until it is taken back', () => {
++    render(upTo(3))
++    click(box(focus(), 0))
++    expect(box(focus(), 0).className).toContain('pop-box')
++    expect(box(focus(), 0).closest('li').className).toContain('sweep')
++    expect(box(focus(), 1).className).not.toContain('pop-box')
++    expect(focus().querySelector('.pop-count').textContent).toBe('1/2')
++    // The week is not finished, so nothing says it is.
++    expect(container.querySelector('.pop-week, .flare')).toBeNull()
++
++    click(box(focus(), 0))
++    expect(marks()).toEqual([])
++  })
++
++  it('is a finished week, on the checklist and on its number in the roadmap', () => {
++    render([...upTo(3), first])
++    click(box(focus(), 1))
++    expect(focus().className).toContain('flare')
++    expect(focus().querySelector('.pop-line').textContent).toContain(en.weekAllDone)
++    const row = roadmap().querySelector('button[aria-controls="week-panel-4"]')
++    expect(row.querySelector('.pop-week').className).toContain('bg-alxgreen')
++    expect(row.querySelector('.sweep-bar')).not.toBeNull()
++    // Week 3 was finished before: its number stays as it was.
++    expect(marks(roadmap().querySelector('button[aria-controls="week-panel-3"]'))).toEqual([])
++  })
++
++  it('is a finished module, whose medal wears its code and is not read out', () => {
++    render([...upTo(3), first, ...week5])
++    expect(container.querySelector('.medal')).toBeNull()
++    click(box(focus(), 1))
++    const medal = document.querySelector('[role="dialog"] .medal')
++    expect(medal.querySelector('text').textContent).toBe('DA-2')
++    expect(medal.getAttribute('aria-hidden')).toBe('true')
++  })
++})
++
++describe('the confetti', () => {
++  let drawn
++  /** A learner who ticks a lesson, and `ms` of what follows. */
++  function tick({ from = [{ top: 100 }], reduced = false, ms = 3000, done = upTo(3), n = 0 } = {}) {
++    vi.useFakeTimers({
++      toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'],
++    })
++    drawn = []
++    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function context() {
++      const sheet = this
++      const piece = () => drawn.push(sheet)
++      return { setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill: piece, fillRect: piece }
++    })
++    vi.spyOn(HTMLSpanElement.prototype, 'getClientRects').mockReturnValue(from)
++    window.matchMedia = (query) => ({ matches: reduced && query.includes('reduce'), addEventListener() {}, removeEventListener() {} })
++    render(done)
++    click(box(focus(), n))
++    act(() => vi.advanceTimersByTime(ms))
++  }
++
++  it('waits for its moment, is drawn, and leaves no canvas full or in the way', () => {
++    tick({ ms: BURSTS.tick.delay * 1000 - 20 })
++    expect(drawn).toEqual([])
++    act(() => vi.advanceTimersByTime(200))
++    expect(drawn[0].style.display).toBe('block')
++    act(() => vi.advanceTimersByTime(3000))
++    expect(drawn.length).toBeGreaterThan(BURSTS.tick.pieces.length)
++    for (const sheet of new Set(drawn)) {
++      expect(sheet.width).toBe(0)
++      expect(sheet.style.display).toBe('')
++    }
++    const all = drawn.length
++    act(() => vi.advanceTimersByTime(3000))
++    expect(drawn).toHaveLength(all)
++  })
++
++  it('is not drawn out of sight, where the same lesson is in the roadmap', () => {
++    tick({ from: [{ top: 5000 }] })
++    expect(drawn).toEqual([])
++  })
++
++  it('is not drawn in a folded week, which has no place on the page', () => {
++    tick({ from: [] })
++    expect(drawn).toEqual([])
++  })
++
++  it('is only the medal’s once its card is over the page', () => {
++    tick({ done: [...upTo(3), first, ...week5], n: 1 })
++    expect(new Set(drawn).size).toBe(1)
++    expect(drawn[0].closest('[role="dialog"]')).not.toBeNull()
++  })
++
++  it('is not thrown at all with reduced motion', () => {
++    tick({ reduced: true })
++    expect(focus().querySelector('.pop-box')).not.toBeNull()
++    expect(drawn).toEqual([])
++  })
++})
+diff --git a/src/components/AlreadyStartedCard.jsx b/src/components/AlreadyStartedCard.jsx
+index 8da696d..45ac25b 100644
+--- a/src/components/AlreadyStartedCard.jsx
++++ b/src/components/AlreadyStartedCard.jsx
+@@ -23,7 +23,7 @@ import { useLang } from '../i18n/LanguageContext'
+  *
+  * WHERE
+  * Under the status card, not in its place. That card stays the first answer
+- * to "am I OK?", and honest: amber until the learner says the weeks are done,
++ * to "am I OK?", and honest: a nudge until the learner says the weeks are done,
+  * then "Right on pace" right above the confirmation. Read from the top, the
+  * backlog comes first and this question about it second, and a screen reader
+  * left on the status card's headline by a setup step (App's takeStep) reads
+diff --git a/src/components/Burst.jsx b/src/components/Burst.jsx
+new file mode 100644
+index 0000000..7ac8396
+--- /dev/null
++++ b/src/components/Burst.jsx
+@@ -0,0 +1,92 @@
++import { useEffect, useRef } from 'react'
++import { BURSTS, pieceAt } from '../lib/confetti'
++
++/**
++ * Confetti, once, from the middle of whatever holds it, which must be
++ * positioned: a few sparks off a lesson's box (`tick`), a handful for a
++ * finished `week`, a shower for a finished `module`.
++ *
++ * Only while something is being marked (see useWentUp), so nothing is thrown as
++ * a page loads. There to be seen, not read or tapped, and nothing at all with
++ * reduced motion.
++ *
++ * ONE CANVAS, NOT A PIECE EACH
++ * As elements with an animation each, one tap that finished a module made 110
++ * of them, most out of sight in the roadmap or behind the card, and a slow
++ * phone took twice as long to show the card. The canvas takes no room and holds
++ * nothing until its moment comes, and again once it is over, so it never makes
++ * a page wider than the screen. One out of sight by then is never drawn.
++ */
++export default function Burst({ kind }) {
++  const canvas = useRef(null)
++  const { delay, pieces, life, left, top, width, height } = BURSTS[kind]
++
++  useEffect(() => {
++    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return undefined
++    const sheet = canvas.current
++    let frame
++    let timer
++
++    const begin = () => {
++      // Where it is thrown from: nowhere at all in a folded week.
++      const [from] = sheet.parentElement.getClientRects()
++      if (!from || from.top < 0 || from.top > window.innerHeight) return
++      const card = document.querySelector('[role="dialog"]')
++      if (card && !card.contains(sheet)) return
++      // Moving paper needs no more, and a full-sharpness canvas is slow to show on an old phone.
++      const sharp = Math.min(window.devicePixelRatio || 1, 1.5)
++      sheet.width = width * sharp
++      sheet.height = height * sharp
++      const ctx = sheet.getContext('2d')
++      if (!ctx) return
++      sheet.style.display = 'block'
++      let start
++
++      const draw = (now) => {
++        start ??= now
++        const t = (now - start) / 1000
++        // Done: out of the way, and without the memory an empty one would still hold.
++        if (t >= life) {
++          sheet.width = 0
++          sheet.style.display = ''
++          return
++        }
++        ctx.setTransform(1, 0, 0, 1, 0, 0)
++        ctx.clearRect(0, 0, sheet.width, sheet.height)
++        for (const piece of pieces) {
++          const at = pieceAt(piece, t)
++          if (!at) continue
++          const cos = Math.cos(at.turn) * sharp
++          const sin = Math.sin(at.turn) * sharp
++          ctx.setTransform(cos, sin, -sin * at.flat, cos * at.flat, (at.x - left) * sharp, (at.y - top) * sharp)
++          ctx.globalAlpha = at.alpha
++          ctx.fillStyle = piece.colour
++          if (piece.round) {
++            ctx.beginPath()
++            ctx.arc(0, 0, piece.width / 2, 0, 2 * Math.PI)
++            ctx.fill()
++          } else {
++            ctx.fillRect(-piece.width / 2, -piece.height / 2, piece.width, piece.height)
++          }
++        }
++        frame = requestAnimationFrame(draw)
++      }
++      frame = requestAnimationFrame(draw)
++    }
++
++    // Timed from the next picture, as the styles' own animations are.
++    frame = requestAnimationFrame(() => {
++      timer = setTimeout(begin, delay * 1000)
++    })
++    return () => {
++      cancelAnimationFrame(frame)
++      clearTimeout(timer)
++    }
++  }, [delay, pieces, life, left, top, width, height])
++
++  return (
++    <span className="burst" aria-hidden="true">
++      <canvas ref={canvas} width="0" height="0" style={{ left, top, width, height }} />
++    </span>
++  )
++}
+diff --git a/src/components/CurrentFocusCard.jsx b/src/components/CurrentFocusCard.jsx
+index 5bab8a4..28f78bb 100644
+--- a/src/components/CurrentFocusCard.jsx
++++ b/src/components/CurrentFocusCard.jsx
+@@ -8,8 +8,10 @@ import {
+   Target,
+   Zap,
+ } from 'lucide-react'
++import Burst from './Burst'
+ import LessonRow from './LessonRow'
+ import SteadyText, { widestCounts } from './SteadyText'
++import { useWentUp } from '../hooks/useWentUp'
+ import { useLang } from '../i18n/LanguageContext'
+ import { useKeptInPlace, withKept } from '../hooks/useKeptInPlace'
+ import { nextCheckpoint } from '../lib/schedule'
+@@ -107,6 +109,11 @@ export default function CurrentFocusCard({
+     onToggle(id)
+   }
+ 
++  // The last tick of the week, made on the card: its note, and the card, mark it.
++  const justDone = useWentUp(
++    layout.weekDone && layout.cleared && total > 0 && done === total && catchUp.length === 0,
++  )
++
+   if (!week) return null
+ 
+   const isCatchUp = week.isBuffer && week.lessons.length === 0
+@@ -118,7 +125,9 @@ export default function CurrentFocusCard({
+ 
+   return (
+     <section
+-      className="relative overflow-hidden rounded-2xl border-2 border-lime bg-white p-4 shadow-glow dark:bg-navy-900"
++      className={`relative rounded-2xl border-2 border-lime bg-white p-4 shadow-glow dark:bg-navy-900 ${
++        justDone ? 'flare' : ''
++      }`}
+       aria-label={t.focusAria(weekName)}
+     >
+       <div className="mb-3 flex items-start justify-between gap-3">
+@@ -153,9 +162,7 @@ export default function CurrentFocusCard({
+           </div>
+         </div>
+         {!isCatchUp && (
+-          <span className="flex-none rounded-full bg-navy-900/5 px-2.5 py-1 text-xs font-bold tabular-nums dark:bg-white/10">
+-            {done}/{total}
+-          </span>
++          <Count done={done} total={total} />
+         )}
+       </div>
+ 
+@@ -206,6 +213,7 @@ export default function CurrentFocusCard({
+             unit={unit}
+             noted={layout.weekDone && layout.cleared}
+             overdue={catchUp.length > 0}
++            justDone={justDone}
+           />
+ 
+           {/* Keyed per week too: the rows it keeps reset with the week. */}
+@@ -251,7 +259,7 @@ export default function CurrentFocusCard({
+  * learner six lessons behind, and a screen reader announced it. An earlier
+  * lesson unticked in the roadmap hides it the same way, its place held.
+  */
+-function WeekList({ lessons, completedSet, onToggle, unit, noted, overdue }) {
++function WeekList({ lessons, completedSet, onToggle, unit, noted, overdue, justDone }) {
+   const { t } = useLang()
+   const [kept, keep] = useKeptInPlace(onToggle)
+   const [showDone, setShowDone] = useState(false)
+@@ -333,7 +341,7 @@ function WeekList({ lessons, completedSet, onToggle, unit, noted, overdue }) {
+       <div role="status" aria-live="polite" className={noted ? 'mt-2' : ''}>
+         {noted &&
+           (allDone && !overdue ? (
+-            <AllClear text={t.weekAllDone} />
++            <AllClear text={t.weekAllDone} pop={justDone} />
+           ) : (
+             <Held>
+               <AllClear text={t.weekAllDone} />
+@@ -687,17 +695,19 @@ function useHeldRows(open, limit, onToggle, initial) {
+ function CatchUpFirst({ items, completedSet, onToggle, headingRef, unit, nextCatchUp, cleared, weekDone }) {
+   const { t, lang } = useLang()
+   const { rows, more, moreOnArrival, tick } = useHeldRows(items, CATCH_UP_FIRST_LIMIT, onToggle)
++  const justCleared = useWentUp(cleared && items.length === 0)
+ 
+   if (rows.length === 0) return null
+   const moreLine = (n) => (
+-    <p className="mt-1 px-2.5 text-xs font-semibold text-amber-700 dark:text-amber">
++    <p className="mt-1 px-2.5 text-xs font-semibold text-cobalt-600 dark:text-lime">
+       {t.catchUpFirstMore(n, unit)}
+     </p>
+   )
+ 
+   return (
+     <>
+-      <div className="-mx-1 mb-4 rounded-xl border-2 border-amber/40 bg-amber/10 p-2">
++      {/* The nudge's blue, as a tint: its "Catch up now" lands here. */}
++      <div className="-mx-1 mb-4 rounded-xl border-2 border-cobalt/30 bg-tint p-2 dark:border-cobalt dark:bg-cobalt/20">
+         {/*
+           The status card's "Catch up now" scrolls this heading into view and
+           focuses it; the scroll margin keeps the section's edge on screen.
+@@ -705,7 +715,7 @@ function CatchUpFirst({ items, completedSet, onToggle, headingRef, unit, nextCat
+         <h3
+           ref={headingRef}
+           tabIndex={-1}
+-          className="flex scroll-mt-5 items-center gap-1.5 px-2.5 pb-1 pt-0.5 text-xs font-bold uppercase tracking-widest text-amber-700 dark:text-amber"
++          className="flex scroll-mt-5 items-center gap-1.5 px-2.5 pb-1 pt-0.5 text-xs font-bold uppercase tracking-widest text-cobalt-600 dark:text-lime"
+         >
+           <RefreshCcw size={14} strokeWidth={2.5} className="flex-none" aria-hidden="true" />
+           {t.catchUpFirst}
+@@ -749,6 +759,7 @@ function CatchUpFirst({ items, completedSet, onToggle, headingRef, unit, nextCat
+               <AllClear
+                 text={weekDone ? t.catchUpAllClear : t.catchUpFirstDone}
+                 texts={[t.catchUpFirstDone, t.catchUpAllClear]}
++                pop={justCleared}
+               />
+             ) : (
+               <Held>
+@@ -891,15 +902,38 @@ function GetAheadList({ weeks, completedSet, onToggle, unit }) {
+   )
+ }
+ 
+-/** A green all-clear; `texts`, every wording it can come to, holds its size. */
+-function AllClear({ text, texts }) {
++/** "1/2", which jumps when a tick puts it up. A new count is a new element, so each one jumps. */
++function Count({ done, total }) {
++  const up = useWentUp(done)
+   return (
+-    <p className="flex items-start gap-2 rounded-xl bg-alxgreen/10 p-3 text-sm font-medium">
+-      <CheckCircle2
+-        size={18}
+-        className="mt-0.5 flex-none text-alxgreen-700 dark:text-alxgreen"
+-        aria-hidden="true"
+-      />
++    <span
++      key={done}
++      className={`flex-none rounded-full bg-navy-900/5 px-2.5 py-1 text-xs font-bold tabular-nums dark:bg-white/10 ${
++        up ? 'pop-count sweep' : ''
++      }`}
++    >
++      {done}/{total}
++    </span>
++  )
++}
++
++/**
++ * A green all-clear; `texts`, every wording it can come to, holds its size.
++ * `pop` where a tick has just earned it: it lands with confetti.
++ */
++function AllClear({ text, texts, pop = false }) {
++  return (
++    <p
++      className={`flex items-start gap-2 rounded-xl bg-alxgreen/10 p-3 text-sm font-medium ${
++        pop ? 'pop-line sweep sweep-green' : ''
++      }`}
++    >
++      <span className="relative mt-0.5 flex-none">
++        {pop && <Burst kind="week" />}
++        <span className={`block rounded-full text-alxgreen-700 dark:text-alxgreen ${pop ? 'pop-week' : ''}`}>
++          <CheckCircle2 size={18} aria-hidden="true" />
++        </span>
++      </span>
+       {texts ? <SteadyText texts={texts}>{text}</SteadyText> : <span>{text}</span>}
+     </p>
+   )
+diff --git a/src/components/ForecastCard.jsx b/src/components/ForecastCard.jsx
+index 71fbe13..25c8300 100644
+--- a/src/components/ForecastCard.jsx
++++ b/src/components/ForecastCard.jsx
+@@ -5,8 +5,8 @@ import { useLang } from '../i18n/LanguageContext'
+ import { formatHumanDate } from '../lib/formatDate'
+ 
+ /*
+-  The chip's tone is the verdict's, in the status card's colours: amber behind,
+-  cobalt on track, green ahead or finished. Each has its own dark pair. The
++  The chip's tone is the verdict's: amber behind, cobalt on track, green ahead
++  or finished. Each has its own dark pair. The
+   amber one had none, so in dark mode "≈ 11 weeks behind plan" kept amber-700,
+   made for white, and measured 2.6:1 on the navy card; bright amber on its own
+   tint is about 6.5:1.
+diff --git a/src/components/GameRow.jsx b/src/components/GameRow.jsx
+index 21d46c6..f0eb60e 100644
+--- a/src/components/GameRow.jsx
++++ b/src/components/GameRow.jsx
+@@ -15,11 +15,11 @@ export default function GameRow({ name, icon, line, over, onOpen }) {
+       onClick={onOpen}
+       className="group flex min-h-[44px] min-w-0 flex-1 items-start gap-2.5 py-1.5 text-start"
+     >
+-      <span className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-navy-900 text-white dark:bg-navy-700">
++      <span className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-navy-900 text-white dark:bg-navy-700 on-cobalt:bg-navy-900">
+         {over ? <Check size={18} strokeWidth={2.5} aria-hidden="true" /> : icon}
+       </span>
+       <span className="min-w-0 text-xs leading-[1.35]">
+-        <span className="flex items-center font-semibold text-cobalt-600 group-hover:underline dark:text-lime">
++        <span className="flex items-center font-semibold text-cobalt-600 group-hover:underline dark:text-lime on-cobalt:text-lime-300">
+           {name}
+           {/* The narrowest phones have room for the name alone. */}
+           <ChevronRight
+@@ -29,7 +29,7 @@ export default function GameRow({ name, icon, line, over, onOpen }) {
+             aria-hidden="true"
+           />
+         </span>
+-        <span className="block text-ink-soft dark:text-paper/75">{line}</span>
++        <span className="block text-ink-soft dark:text-paper/75 on-cobalt:text-white/90">{line}</span>
+       </span>
+     </button>
+   )
+diff --git a/src/components/LessonRow.jsx b/src/components/LessonRow.jsx
+index 3a5a462..a603561 100644
+--- a/src/components/LessonRow.jsx
++++ b/src/components/LessonRow.jsx
+@@ -1,6 +1,8 @@
+ import { useId, useRef } from 'react'
+ import { Check, HelpCircle, PencilRuler } from 'lucide-react'
++import Burst from './Burst'
+ import GradedBadge from './GradedBadge'
++import { useWentUp } from '../hooks/useWentUp'
+ import { useLang } from '../i18n/LanguageContext'
+ 
+ /**
+@@ -30,6 +32,7 @@ export const DONE_TEXT = 'text-ink-mute dark:text-paper/60'
+ export default function LessonRow({ lesson, checked, onToggle, highlight = false, meta = '' }) {
+   const { t } = useLang()
+   const titleId = useId()
++  const justTicked = useWentUp(checked)
+   // Whether this row's previous click toggled it as a single click: the way a
+   // double or triple click that selects the row's text begins.
+   const toggledByLastClick = useRef(false)
+@@ -82,7 +85,7 @@ export default function LessonRow({ lesson, checked, onToggle, highlight = false
+       onClickCapture={tickFromRow}
+       className={`group flex cursor-pointer touch-manipulation gap-3 rounded-xl p-2.5 transition-colors ${
+         highlight ? 'bg-lime/10 dark:bg-lime/5' : ''
+-      } hover:bg-navy-900/[0.04] dark:hover:bg-white/[0.05]`}
++      } ${justTicked ? 'sweep' : ''} hover:bg-navy-900/[0.04] dark:hover:bg-white/[0.05]`}
+     >
+       {/*
+         Named by the lesson itself, so a screen reader says "<title>, checkbox,
+@@ -95,13 +98,14 @@ export default function LessonRow({ lesson, checked, onToggle, highlight = false
+         aria-checked={checked}
+         aria-labelledby={titleId}
+         onClick={() => onToggle(lesson.id)}
+-        className={`tap-target mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-md border-2 transition-all ${
++        className={`tap-target mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-md border-2 transition-all ${justTicked ? 'pop-box' : ''} ${
+           checked
+             ? 'border-cobalt bg-cobalt text-white'
+             : 'border-ink/50 bg-transparent text-transparent hover:border-cobalt dark:border-white/40'
+         }`}
+       >
+-        <Check size={16} strokeWidth={3} aria-hidden="true" />
++        <Check size={16} strokeWidth={3} className={justTicked ? 'pop-tick' : ''} aria-hidden="true" />
++        {justTicked && <Burst kind="tick" />}
+       </button>
+ 
+       <div className="min-w-0 flex-1">
+diff --git a/src/components/Medal.jsx b/src/components/Medal.jsx
+new file mode 100644
+index 0000000..7dfd914
+--- /dev/null
++++ b/src/components/Medal.jsx
+@@ -0,0 +1,86 @@
++import { useId } from 'react'
++import Burst from './Burst'
++
++/** Twelve beams from the middle, every other one shorter. */
++const RAYS = Array.from({ length: 12 }, (_, i) => {
++  const reach = i % 2 ? 70 : 96
++  const at = (turn) => {
++    const angle = ((i * 30 + turn) * Math.PI) / 180
++    return `${(reach * Math.sin(angle)).toFixed(1)} ${(-reach * Math.cos(angle)).toFixed(1)}`
++  }
++  return `M0 0 ${at(-6)} ${at(6)}z`
++}).join('')
++
++/**
++ * The medal for a finished module, hung on its ribbon from the top edge of the
++ * card it is in: "DA-2" on it, or a star alone for the whole programme.
++ *
++ * It drops in once and lands hard: the card jolts, beams of light turn behind
++ * it, confetti flies and it swings to rest, all over in about two seconds. With
++ * reduced motion it is simply there (index.css). Drawn here: nothing to
++ * download. The card's title already says what was finished, so a screen reader
++ * skips it.
++ */
++export default function Medal({ code, className = '' }) {
++  const id = useId()
++  return (
++    <div className={`medal ${className}`} aria-hidden="true">
++      {/* Behind the card's words too: it is an isolate, and these are below zero in it. */}
++      <svg viewBox="-96 -96 192 192" className="medal-rays">
++        <path d={RAYS} />
++      </svg>
++      <i className="medal-ring" />
++      <Burst kind="module" />
++      <div className="medal-cut">
++        <svg viewBox="0 0 88 118" className="medal-drop h-full w-full overflow-visible">
++          <defs>
++            <linearGradient id={`${id}face`} x1="0" y1="0" x2="1" y2="1">
++              <stop offset="0" stopColor="#E4F6BC" />
++              <stop offset="1" stopColor="#B3DA5F" />
++            </linearGradient>
++            <clipPath id={`${id}disc`}>
++              <circle cx="44" cy="83" r="29" />
++            </clipPath>
++          </defs>
++          {/* The ribbon, longer than the card shows: the far strap in shade, the near one over it. */}
++          <path d="M90.7-80 73.2-80 35.5 52H53z" fill="#0A2F9E" />
++          <path d="M84-80h-4L42.3 52h4z" fill="#8FB84A" />
++          <path d="M-2.7-80h17.5L52.5 52H35z" fill="#0452F0" />
++          <path d="M4-80h4L45.7 52h-4z" fill="#C4E878" />
++          <rect x="33" y="45" width="22" height="9" rx="3.5" fill="#86AF38" />
++          <rect x="35" y="46.5" width="18" height="2" rx="1" fill="#DAF2A7" />
++          {/* The disc: its shadow, a milled edge, the face, and what is struck on it. */}
++          <circle cx="46.5" cy="86" r="31" fill="#03134F" opacity=".16" />
++          <circle cx="44" cy="83" r="29.5" fill="#86AF38" />
++          <circle cx="44" cy="83" r="29.5" fill="none" stroke="#86AF38" strokeWidth="4.5" strokeLinecap="round" strokeDasharray="0 6.178" />
++          <circle cx="44" cy="83" r="27.5" fill={`url(#${id}face)`} />
++          <circle cx="44" cy="83" r="22.5" fill="#CDEB88" stroke="#93BE43" strokeWidth="1.5" />
++          <path d="M20.5 74a25 25 0 0 1 17-15" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" opacity=".9" />
++          {code ? (
++            <>
++              <path d={star(44, 73, 5)} fill="#03134F" />
++              <text x="44" y="93" textAnchor="middle" fontSize={code.length > 4 ? 11.5 : 13.5} fontWeight="700" letterSpacing="-.3" fill="#03134F" direction="ltr">
++                {code}
++              </text>
++            </>
++          ) : (
++            <path d={star(44, 84, 14)} fill="#03134F" />
++          )}
++          <g clipPath={`url(#${id}disc)`}>
++            <path className="medal-shine" d="M-8 50h14L-8 116h-14z" fill="#fff" />
++          </g>
++        </svg>
++      </div>
++    </div>
++  )
++}
++
++/** A five-pointed star, point up, as a path. */
++function star(cx, cy, r) {
++  const points = Array.from({ length: 10 }, (_, i) => {
++    const reach = i % 2 ? r * 0.44 : r
++    const angle = (Math.PI * i) / 5
++    return `${(cx + reach * Math.sin(angle)).toFixed(2)} ${(cy - reach * Math.cos(angle)).toFixed(2)}`
++  })
++  return `M${points.join('L')}z`
++}
+diff --git a/src/components/MilestoneCelebration.jsx b/src/components/MilestoneCelebration.jsx
+index 898c195..14f2d10 100644
+--- a/src/components/MilestoneCelebration.jsx
++++ b/src/components/MilestoneCelebration.jsx
+@@ -1,6 +1,7 @@
+ import { useRef, useState } from 'react'
+ import { MessagesSquare, Share2, X } from 'lucide-react'
+ 
++import Medal from './Medal'
+ import { useDialog } from '../hooks/useDialog'
+ import { useLang } from '../i18n/LanguageContext'
+ import { buildPostText, postParts } from '../lib/milestones'
+@@ -26,6 +27,7 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+   const overlay = useRef(null)
+   const dialog = useRef(null)
+   const shareButton = useRef(null)
++  const [openedAt] = useState(() => performance.now())
+ 
+   /*
+     `post` is what gets copied and sent to LinkedIn — one string, hashtag and
+@@ -70,10 +72,11 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+   return (
+     <div
+       ref={overlay}
+-      className="fixed inset-0 z-50 flex items-end justify-center bg-navy-900/70 p-4 backdrop-blur-sm sm:items-center"
++      className="veil-in fixed inset-0 z-50 flex overflow-y-auto overflow-x-hidden overscroll-contain bg-navy-900/80 p-4"
+       onClick={(e) => {
+-        // Only the backdrop itself, never a click that started on the card.
+-        if (e.target === e.currentTarget) onDismiss()
++        // Only the backdrop itself, never a click that started on the card, nor
++        // the second tap of a double one on the lesson that opened it.
++        if (e.target === e.currentTarget && e.timeStamp - openedAt > 500) onDismiss()
+       }}
+     >
+       <div
+@@ -82,13 +85,14 @@ export function MilestoneCelebration({ milestone, onDismiss }) {
+         aria-modal="true"
+         aria-labelledby="milestone-title"
+         dir={t.dir}
+-        className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-navy-800"
++        className="card-in relative isolate m-auto mb-0 w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-navy-800 sm:mb-auto"
+       >
+-        <div className="flex items-start justify-between gap-3">
+-          <div>
++        <Medal code={milestone.code} className="start-4" />
++        <div className="flex min-h-[100px] items-start justify-between gap-3 ps-[88px]">
++          <div className="min-w-0">
+             <p
+               id="milestone-title"
+-              className="text-xs font-semibold uppercase tracking-[0.14em] text-alxgreen-700 dark:text-alxgreen"
++              className="pop-title text-xs font-semibold uppercase tracking-[0.14em] text-alxgreen-700 dark:text-alxgreen"
+             >
+               {isProgramme ? t.milestoneProgrammeTitle : t.milestoneModuleTitle(milestone)}
+             </p>
+diff --git a/src/components/PaceStatusCard.jsx b/src/components/PaceStatusCard.jsx
+index bd58077..60c3769 100644
+--- a/src/components/PaceStatusCard.jsx
++++ b/src/components/PaceStatusCard.jsx
+@@ -12,10 +12,15 @@ import { perDayToClear } from '../lib/paceStatus'
+ import { useLang } from '../i18n/LanguageContext'
+ 
+ const VARIANTS = {
++  /*
++    ALX's own blue and lime, in both themes. It was an amber tint, which came
++    out beige on the light page and a muddy brown on navy, neither of them an
++    ALX colour. Solid, so it is still the one state seen at a glance.
++  */
+   behind: {
+     Icon: AlarmClock,
+-    card: 'border-amber/40 bg-amber/10',
+-    chip: 'bg-amber text-navy-900',
++    card: 'on-cobalt border-cobalt bg-cobalt text-white',
++    chip: 'bg-lime text-navy-900',
+     headline: (t, s) => t.statusBehind(s.behindCount, s.unit),
+   },
+   'on-track': {
+@@ -32,7 +37,7 @@ const VARIANTS = {
+   },
+   /*
+     A Creative Tech catch-up week. The curriculum sets the week aside for the
+-    items still open, so they are the week's plan, not an alarm: the amber
++    items still open, so they are the week's plan, not an alarm: the nudge's
+     alarm clock had greeted a learner with "Catch-up nudge: 14 items…" in the
+     one week built for catching up. The focus card's catch-up icon on its lime
+     chip, on the calm card of "Right on pace"; the lime border stays the
+@@ -169,20 +174,20 @@ export default function PaceStatusCard({
+               </SteadyHeadline>
+             )}
+           </p>
+-          <p className="mt-0.5 text-xs font-medium text-ink-soft dark:text-paper/75">
++          <p className="mt-0.5 text-xs font-medium text-ink-soft dark:text-paper/75 on-cobalt:text-white/90">
+             {parts.join(' · ')}
+           </p>
+           {progress && <ProgressLine {...progress} />}
+           {/*
+             The nudge said what was open but offered nowhere to act on it.
+-            One tap now reaches the oldest open items: a 44px button in the
+-            app's in-card action style, below the card's figures.
++            One tap now reaches the oldest open items: a 44px button below the
++            card's figures, in lime. The card is always the cobalt one here.
+           */}
+           {offeredCatchUp && offerCatchUp ? (
+             <button
+               type="button"
+               onClick={onCatchUp}
+-              className="mt-2 inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-cobalt/40 px-4 text-xs font-semibold text-cobalt-600 transition-colors hover:bg-cobalt/10 dark:border-lime/40 dark:text-lime dark:hover:bg-lime/10"
++              className="mt-2 inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-lime px-4 text-xs font-bold text-navy-900 transition-colors hover:bg-lime-300"
+             >
+               {t.catchUpNow}
+               <ArrowDown size={14} strokeWidth={2.5} aria-hidden="true" />
+@@ -197,7 +202,7 @@ export default function PaceStatusCard({
+       </div>
+ 
+       {children && (
+-        <div className="-mb-2 mt-3 flex gap-3 border-t border-navy-900/10 pt-1.5 dark:border-white/10">
++        <div className="-mb-2 mt-3 flex gap-3 border-t border-navy-900/10 pt-1.5 dark:border-white/10 on-cobalt:border-white/25">
+           {children}
+         </div>
+       )}
+@@ -295,17 +300,17 @@ function FirstWeekHeadline({ paceStatus, howTo, children }) {
+ function ProgressLine({ completed, total, percent }) {
+   const { t } = useLang()
+   return (
+-    <p className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-semibold text-ink-soft dark:text-paper/75">
++    <p className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-semibold text-ink-soft dark:text-paper/75 on-cobalt:text-white/90">
+       <span className="sr-only">{t.statusProgressAria(percent, completed, total)}</span>
+       <span className="tabular-nums" aria-hidden="true">
+         {t.statusProgress(percent, completed, total)}
+       </span>
+       <span
+-        className="h-1.5 min-w-[3rem] flex-1 overflow-hidden rounded-full bg-navy-900/10 dark:bg-white/15"
++        className="h-1.5 min-w-[3rem] flex-1 overflow-hidden rounded-full bg-navy-900/10 dark:bg-white/15 on-cobalt:bg-navy-900/40"
+         aria-hidden="true"
+       >
+         <span
+-          className="block h-full rounded-full bg-cobalt dark:bg-lime"
++          className="block h-full rounded-full bg-cobalt transition-[width] duration-500 dark:bg-lime on-cobalt:bg-lime"
+           style={{ width: `${percent}%` }}
+         />
+       </span>
+diff --git a/src/components/PaceStatusCard.test.js b/src/components/PaceStatusCard.test.js
+index dd2a5a6..95a3e86 100644
+--- a/src/components/PaceStatusCard.test.js
++++ b/src/components/PaceStatusCard.test.js
+@@ -166,13 +166,14 @@ describe('a catch-up week in the status card', () => {
+ })
+ 
+ describe('every other week', () => {
+-  it('keeps the amber nudge for a learner behind in an ordinary week', () => {
++  it('keeps the nudge for a learner behind in an ordinary week, in ALX’s blue', () => {
+     // Graphic Design's Week 11 (day 72), with 11 of Week 9's items open.
+     const week9 = SCHEDULES.gd.weeks.find((w) => w.week === 9).lessons
+     const done = [...ids('gd', (l) => l.week < 9), ...week9.slice(0, 20).map((l) => l.id)]
+     render(statusAt('gd', 72, done))
+     expect(card().querySelector('.lucide-alarm-clock')).not.toBeNull()
+-    expect(card().className).toContain('amber')
++    expect(card().className).toContain('bg-cobalt')
++    expect(card().outerHTML).not.toContain('amber')
+     expect(visible(headline())).toBe(en.statusBehind(11, 'item'))
+     expect(subline().textContent).toBe(`${en.weekOf(11, 32)} · ${en.doneThisWeek(0, 14)}`)
+   })
+diff --git a/src/components/WeekAccordion.jsx b/src/components/WeekAccordion.jsx
+index 87240bd..3dbf5f1 100644
+--- a/src/components/WeekAccordion.jsx
++++ b/src/components/WeekAccordion.jsx
+@@ -1,7 +1,9 @@
+ import { useState } from 'react'
+ import { AlarmClock, CheckCircle2, ChevronDown, CircleDot, Coffee, ListChecks, Share2 } from 'lucide-react'
++import Burst from './Burst'
+ import LessonRow from './LessonRow'
+ import SteadyText from './SteadyText'
++import { useWentUp } from '../hooks/useWentUp'
+ import { useLang } from '../i18n/LanguageContext'
+ 
+ /**
+@@ -189,37 +191,35 @@ export default function WeekAccordion({
+     return (
+       <div
+         key={week.week}
+-        className={`alx-card overflow-hidden !p-0 ${isCurrent ? 'ring-2 ring-lime' : ''}`}
++        className={`alx-card !p-0 ${isCurrent ? 'ring-2 ring-lime' : ''}`}
+       >
+         {/*
+-          The focus ring is drawn inside the button. The card's
+-          overflow-hidden clipped the usual ring outside it, so a
+-          week reached by Tab showed no ring at all. The button takes
+-          the card's corner (16px, less its 1px border), so the ring
+-          follows the card's curve instead of being cut off by it.
++          The focus ring is drawn inside the button, which takes the
++          card's corner (16px, less its 1px border), so the ring follows
++          the card's curve. The card cuts nothing off: a finished week's
++          confetti flies out of it.
+         */}
+         <button
+           type="button"
+           onClick={() => toggleWeek(week.week)}
+           aria-expanded={isOpen}
+           aria-controls={panelId}
+-          className={`flex w-full items-center gap-3 p-3.5 text-start focus-visible:outline-offset-[-3px] ${
++          className={`relative isolate flex w-full items-center gap-3 p-3.5 text-start focus-visible:outline-offset-[-3px] ${
+             isOpen ? 'rounded-t-[15px]' : 'rounded-[15px]'
+           }`}
+         >
+-          <span
+-            className={`flex h-8 w-8 flex-none items-center justify-center rounded-lg text-xs font-bold ${
+-              allDone
+-                ? 'bg-alxgreen text-navy-900'
+-                : isCurrent
+-                  ? 'bg-lime text-navy-900'
+-                  : overdue > 0
+-                    ? 'bg-amber text-navy-900'
+-                    : 'bg-navy-900/5 text-ink-soft dark:bg-white/10 dark:text-paper/75'
+-            }`}
++          <WeekTile
++            done={allDone}
++            tone={
++              isCurrent
++                ? 'bg-lime text-navy-900'
++                : overdue > 0
++                  ? 'bg-amber text-navy-900'
++                  : 'bg-navy-900/5 text-ink-soft dark:bg-white/10 dark:text-paper/75'
++            }
+           >
+-            {allDone ? <CheckCircle2 size={18} aria-hidden="true" /> : t.number(week.week)}
+-          </span>
++            {t.number(week.week)}
++          </WeekTile>
+ 
+           <div className="min-w-0 flex-1">
+             {/*
+@@ -239,7 +239,7 @@ export default function WeekAccordion({
+                   <CircleDot size={11} aria-hidden="true" /> {t.current}
+                 </span>
+               )}
+-              {/* The pace card's amber tone: ≥4.5:1 in both themes. */}
++              {/* The forecast chip's amber tone: ≥4.5:1 in both themes. */}
+               {chipped.has(week.week) && (
+                 <span
+                   aria-hidden={overdue > 0 ? undefined : 'true'}
+@@ -396,6 +396,31 @@ export default function WeekAccordion({
+   )
+ }
+ 
++/**
++ * A week's number, which becomes a green tick once everything in it is done.
++ * If that happens while the learner is looking, it spins round to the tick,
++ * throws a handful of confetti and sends a sweep of green along the row.
++ */
++function WeekTile({ done, tone, children }) {
++  const justDone = useWentUp(done)
++  return (
++    <>
++      {justDone && <span className="sweep-bar sweep-green" aria-hidden="true" />}
++      {/* The confetti is beside the number, not in it, or it would spin too. */}
++      <span className="relative flex-none">
++        {justDone && <Burst kind="week" />}
++        <span
++          className={`flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold ${
++            done ? 'bg-alxgreen text-navy-900' : tone
++          } ${justDone ? 'pop-week' : ''}`}
++        >
++          {done ? <CheckCircle2 size={18} aria-hidden="true" /> : children}
++        </span>
++      </span>
++    </>
++  )
++}
++
+ /** How many of a module's items are ticked, of how many. */
+ function countItems(module, completedSet) {
+   const items = module.weeks.flatMap((w) => w.lessons)
+diff --git a/src/hooks/useDialog.js b/src/hooks/useDialog.js
+index ece64ce..1bd93f4 100644
+--- a/src/hooks/useDialog.js
++++ b/src/hooks/useDialog.js
+@@ -28,7 +28,8 @@ export function useDialog({ overlay, box, start, onDismiss }) {
+     // that control focused.
+     const previous = document.activeElement
+     const opener = overlay.current.contains(previous) ? null : previous
+-    start.current?.focus()
++    // Without scrolling to it: a card taller than the screen opens at its top.
++    start.current?.focus({ preventScroll: true })
+     const behind = [...overlay.current.parentElement.children].filter(
+       (el) => el !== overlay.current && !el.hasAttribute('inert'),
+     )
+diff --git a/src/hooks/useWentUp.js b/src/hooks/useWentUp.js
+new file mode 100644
+index 0000000..ab4f86f
+--- /dev/null
++++ b/src/hooks/useWentUp.js
+@@ -0,0 +1,15 @@
++import { useState } from 'react'
++
++/**
++ * Whether `value` went up the last time it changed while this was on screen: a
++ * lesson ticked (false to true), a count from 1 to 2. The moment to mark, as
++ * against something that was already so when it was drawn.
++ *
++ * Every finished lesson is drawn ticked on every visit. Animating a tick
++ * whenever it is drawn would set off the whole roadmap each time Pace opens.
++ */
++export function useWentUp(value) {
++  const [seen, setSeen] = useState({ value, up: false })
++  if (seen.value !== value) setSeen({ value, up: value > seen.value })
++  return seen.value === value ? seen.up : value > seen.value
++}
+diff --git a/src/index.css b/src/index.css
+index 37ce731..ed2186b 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -157,12 +157,17 @@
+     above, so a field that draws its own focus border (outline-none) still
+     does. Native controls take the dark scheme, so the hero's date editor
+     draws its calendar icon light on the navy field.
++
++    The "Catch-up nudge" is cobalt in both themes, and a cobalt ring would not
++    show on it at all: lime is 4.4:1 there. What it holds takes the on-cobalt:
++    colours (tailwind.config.js).
+   */
+-  .on-navy {
++  .on-navy,
++  .on-cobalt {
+     color-scheme: dark;
+   }
+ 
+-  :where(.on-navy) :focus-visible {
++  :where(.on-navy, .on-cobalt) :focus-visible {
+     outline-color: #c4e878;
+   }
+ 
+@@ -183,6 +188,7 @@
+     *,
+     ::before,
+     ::after {
++      animation-delay: 0s !important;
+       animation-duration: 0.01ms !important;
+       animation-iteration-count: 1 !important;
+       transition-duration: 0.01ms !important;
+@@ -210,6 +216,207 @@
+     @apply min-h-[44px] min-w-[44px];
+   }
+ 
++  /*
++    A lesson ticked, a week finished, a module finished: each is marked once, as
++    it happens (useWentUp), never as the page loads and never in a loop. Only
++    transform and opacity move, a tick being drawn aside, so a slow phone keeps
++    up, and the reduced-motion rule above stills them all: what only flies past
++    is unseen before and after. The confetti is Burst.jsx's.
++  */
++  .pop-box,
++  .pop-week {
++    position: relative;
++  }
++
++  .pop-box {
++    animation: pop-box 0.5s ease-out;
++  }
++
++  /* The tick is written, short stroke first, as it swells. */
++  .pop-tick {
++    animation: pop-tick 0.5s ease-out;
++  }
++
++  .pop-tick path {
++    animation: tick-draw 0.26s 0.06s ease-out backwards;
++  }
++
++  .pop-week {
++    animation: pop-week 0.7s;
++  }
++
++  .pop-count {
++    animation: pop-count 0.5s ease-out;
++  }
++
++  .pop-line {
++    animation: pop-line 0.5s ease-out;
++  }
++
++  .pop-box::after,
++  .pop-week::after {
++    content: '';
++    position: absolute;
++    inset: -2px;
++    border: 3px solid theme('colors.cobalt.DEFAULT');
++    border-radius: inherit;
++    opacity: 0;
++    pointer-events: none;
++    animation: pop-ring 0.5s 0.08s cubic-bezier(0.1, 0.7, 0.3, 1);
++  }
++
++  .pop-week::after {
++    inset: 0;
++    border-color: theme('colors.alxgreen.DEFAULT');
++    animation-duration: 0.6s;
++    animation-delay: 0.2s;
++  }
++
++  /* Colour runs along the row, from the side it is read from, and is gone. */
++  .sweep {
++    position: relative;
++    isolation: isolate;
++  }
++
++  .sweep::before,
++  .sweep-bar {
++    content: '';
++    position: absolute;
++    inset: 0;
++    z-index: -1;
++    border-radius: inherit;
++    background: linear-gradient(90deg, transparent, theme('colors.lime.400') 86%, transparent);
++    transform-origin: left;
++    opacity: 0;
++    pointer-events: none;
++    animation: sweep 0.65s cubic-bezier(0.2, 0.7, 0.3, 1);
++  }
++
++  .sweep-green::before,
++  .sweep-green.sweep-bar {
++    background: linear-gradient(90deg, transparent, rgb(2 183 94 / 0.6) 86%, transparent);
++    animation-duration: 0.85s;
++  }
++
++  [dir='rtl'] .sweep::before,
++  [dir='rtl'] .sweep-bar {
++    transform-origin: right;
++    background: linear-gradient(-90deg, transparent, theme('colors.lime.400') 86%, transparent);
++  }
++
++  [dir='rtl'] .sweep-green::before,
++  [dir='rtl'] .sweep-green.sweep-bar {
++    background: linear-gradient(-90deg, transparent, rgb(2 183 94 / 0.6) 86%, transparent);
++  }
++
++  /* The checklist's card lights up round its edge as its week is finished. */
++  .flare::after {
++    content: '';
++    position: absolute;
++    inset: -2px;
++    border-radius: inherit;
++    box-shadow:
++      0 0 0 5px rgb(196 232 120 / 0.75),
++      0 0 36px 10px rgb(4 82 240 / 0.4);
++    opacity: 0;
++    pointer-events: none;
++    animation: flare 0.9s ease-out;
++  }
++
++  /*
++    Confetti (Burst.jsx), from the middle of what holds it. It comes out from
++    behind whatever is drawn after it, and passes over the words.
++  */
++  .burst {
++    position: absolute;
++    left: 50%;
++    top: 50%;
++    pointer-events: none;
++  }
++
++  /* Shown by Burst.jsx while it is drawn on. */
++  .burst canvas {
++    display: none;
++    position: absolute;
++  }
++
++  [dir='rtl'] .burst {
++    transform: scaleX(-1);
++  }
++
++  /* The middle of the medal's disc. */
++  .medal > .burst {
++    top: 70.3%;
++  }
++
++  .veil-in {
++    animation: veil-in 0.2s 0.08s ease-out backwards;
++  }
++
++  .card-in {
++    animation: card-in 0.8s 0.1s backwards;
++  }
++
++  .pop-title {
++    transform-origin: left;
++    animation: pop-title 0.45s 0.6s ease-out;
++  }
++
++  [dir='rtl'] .pop-title {
++    transform-origin: right;
++  }
++
++  .medal {
++    position: absolute;
++    top: 0;
++    width: 88px;
++    height: 118px;
++  }
++
++  /* Cut along the card's top edge only: the swing goes past the sides. */
++  .medal-cut {
++    position: absolute;
++    inset: 0;
++    clip-path: inset(0 -60px -60px);
++  }
++
++  .medal-drop {
++    transform-origin: 50% -39%;
++    animation: medal-drop 1.25s 0.28s backwards;
++  }
++
++  .medal-shine {
++    opacity: 0;
++    animation: medal-shine 0.5s 1.15s ease-in-out;
++  }
++
++  .medal-rays,
++  .medal-ring {
++    position: absolute;
++    left: 50%;
++    top: 70.3%;
++    z-index: -1;
++    opacity: 0;
++  }
++
++  .medal-rays {
++    width: 192px;
++    max-width: none;
++    height: 192px;
++    margin: -96px;
++    fill: theme('colors.lime.400');
++    animation: medal-rays 1.15s 0.54s ease-out;
++  }
++
++  .medal-ring {
++    width: 66px;
++    height: 66px;
++    margin: -33px;
++    border: 4px solid theme('colors.cobalt.DEFAULT');
++    border-radius: 50%;
++    animation: medal-ring 0.55s 0.56s cubic-bezier(0.1, 0.7, 0.3, 1);
++  }
++
+   /*
+     Clean Sheet's ground, all of it drawn here so nothing is downloaded: night
+     sky, a crowd of dots with the odd phone light, a white goal with its net,
+@@ -254,3 +461,239 @@
+     scrollbar-color: #132d85 transparent;
+   }
+ }
++
++@keyframes pop-box {
++  18% {
++    transform: scale(0.76);
++  }
++  46% {
++    transform: scale(1.26);
++  }
++  70% {
++    transform: scale(0.93);
++  }
++  86% {
++    transform: scale(1.04);
++  }
++}
++
++@keyframes pop-tick {
++  0% {
++    transform: scale(0.6) rotate(-14deg);
++  }
++  48% {
++    transform: scale(1.65) rotate(6deg);
++  }
++  72% {
++    transform: scale(0.9);
++  }
++}
++
++/* The Check icon's line is 22.6 long: drawn from its far end, the way a hand does. */
++@keyframes tick-draw {
++  from {
++    stroke-dasharray: 23;
++    stroke-dashoffset: 23;
++  }
++  to {
++    stroke-dasharray: 23;
++    stroke-dashoffset: 46;
++  }
++}
++
++@keyframes pop-week {
++  0% {
++    transform: perspective(240px) rotateY(-220deg) scale(0.5);
++    animation-timing-function: cubic-bezier(0.25, 0.6, 0.35, 1);
++  }
++  42% {
++    transform: perspective(240px) rotateY(0deg) scale(1.52);
++    animation-timing-function: ease-in-out;
++  }
++  64% {
++    transform: perspective(240px) rotateY(0deg) scale(0.86);
++    animation-timing-function: ease-in-out;
++  }
++  82% {
++    transform: perspective(240px) rotateY(0deg) scale(1.08);
++    animation-timing-function: ease-in-out;
++  }
++  100% {
++    transform: perspective(240px) rotateY(0deg) scale(1);
++  }
++}
++
++@keyframes pop-count {
++  0% {
++    transform: scale(0.7);
++  }
++  40% {
++    transform: scale(1.42);
++  }
++  70% {
++    transform: scale(0.94);
++  }
++}
++
++@keyframes pop-line {
++  0% {
++    opacity: 0;
++    transform: translateY(14px) scale(0.92);
++  }
++  45% {
++    opacity: 1;
++    transform: translateY(-3px) scale(1.025);
++  }
++  75% {
++    transform: translateY(1px) scale(0.995);
++  }
++}
++
++@keyframes pop-ring {
++  from {
++    opacity: 0.9;
++    transform: scale(0.9);
++  }
++  to {
++    opacity: 0;
++    transform: scale(2);
++  }
++}
++
++@keyframes sweep {
++  0% {
++    opacity: 0.9;
++    transform: scaleX(0);
++  }
++  60% {
++    opacity: 0.7;
++    transform: none;
++  }
++}
++
++@keyframes flare {
++  25% {
++    opacity: 1;
++  }
++}
++
++@keyframes veil-in {
++  from {
++    opacity: 0;
++  }
++}
++
++/*
++  The card springs up and settles, then jolts as the medal lands on it. One
++  animation for both: a browser redraws the whole card on every frame if two of
++  them move it.
++*/
++@keyframes card-in {
++  0% {
++    opacity: 0;
++    transform: translateY(70px) scale(0.92);
++    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
++  }
++  18% {
++    opacity: 1;
++  }
++  36% {
++    transform: translateY(-7px) scale(1.012);
++    animation-timing-function: ease-in-out;
++  }
++  52%,
++  57% {
++    transform: translateY(0) scale(1);
++    animation-timing-function: ease-out;
++  }
++  68% {
++    transform: translateY(9px) scale(1);
++    animation-timing-function: ease-out;
++  }
++  82% {
++    transform: translateY(-3px) scale(1);
++    animation-timing-function: ease-in-out;
++  }
++  91% {
++    transform: translateY(1px) scale(1);
++    animation-timing-function: ease-in-out;
++  }
++  100% {
++    transform: translateY(0) scale(1);
++  }
++}
++
++@keyframes pop-title {
++  30% {
++    transform: scale(1.1);
++  }
++  62% {
++    transform: scale(0.98);
++  }
++}
++
++@keyframes medal-drop {
++  /* Straight down and hard, large as it hits, then a swing that dies away. */
++  0% {
++    transform: translateY(-230px) rotate(-14deg) scale(1.3);
++    animation-timing-function: cubic-bezier(0.55, 0, 1, 0.6);
++  }
++  22% {
++    transform: translateY(-20px) rotate(0deg) scale(1.16);
++    animation-timing-function: ease-out;
++  }
++  34% {
++    transform: translateY(-6px) rotate(11deg) scale(0.98);
++    animation-timing-function: ease-in-out;
++  }
++  50% {
++    transform: translateY(0) rotate(-9deg) scale(1);
++    animation-timing-function: ease-in-out;
++  }
++  65% {
++    transform: translateY(0) rotate(6deg) scale(1);
++    animation-timing-function: ease-in-out;
++  }
++  79% {
++    transform: translateY(0) rotate(-3deg) scale(1);
++    animation-timing-function: ease-in-out;
++  }
++  90% {
++    transform: translateY(0) rotate(1.2deg) scale(1);
++    animation-timing-function: ease-in-out;
++  }
++}
++
++@keyframes medal-shine {
++  from {
++    opacity: 0.75;
++  }
++  to {
++    opacity: 0.75;
++    transform: translateX(104px);
++  }
++}
++
++@keyframes medal-rays {
++  0% {
++    transform: rotate(-20deg) scale(0.3);
++  }
++  25%,
++  55% {
++    opacity: 1;
++  }
++  100% {
++    opacity: 0;
++    transform: rotate(26deg) scale(1.05);
++  }
++}
++
++@keyframes medal-ring {
++  from {
++    opacity: 0.85;
++  }
++  to {
++    opacity: 0;
++    transform: scale(2.5);
++  }
++}
+diff --git a/src/lib/confetti.js b/src/lib/confetti.js
+new file mode 100644
+index 0000000..6eb668b
+--- /dev/null
++++ b/src/lib/confetti.js
+@@ -0,0 +1,103 @@
++/** Cobalt, lime, green and violet: ALX's colours, and only those. */
++const COLOURS = ['#0452F0', '#C4E878', '#02B75E', '#5F3DC4']
++
++/** A number from 0 to 1 that looks random and is the same every time. */
++const chance = (i, salt) => {
++  const n = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453
++  return n - Math.floor(n)
++}
++
++/** Squares, strips and dots of paper, `size` px, each turning in its own way. */
++const paper = (i, size, life) => ({
++  colour: COLOURS[i % COLOURS.length],
++  round: i % 3 === 2,
++  width: i % 4 === 1 ? size * 0.55 : size,
++  height: i % 4 === 1 ? size * 1.5 : size,
++  angle: 6.3 * chance(i, 6),
++  spin: 14 * (chance(i, 7) - 0.5),
++  tumble: 7 + 9 * chance(i, 8),
++  life: life * (0.74 + 0.26 * chance(i, 5)),
++})
++
++/** `count` sparks straight out all round, from `from` px away to about `to`. */
++const ring = (count, from, to, { size, drag, life }) =>
++  Array.from({ length: count }, (_, i) => {
++    const angle = ((i + 0.35 * chance(i, 1)) / count) * 2 * Math.PI
++    const far = to * (0.75 + 0.25 * chance(i, 2)) - from
++    return {
++      ...paper(i, size, life),
++      startX: from * Math.cos(angle),
++      startY: from * Math.sin(angle),
++      far: far * Math.cos(angle),
++      up: -far * Math.sin(angle) * drag,
++      fall: 0,
++      drag,
++    }
++  })
++
++/** `count` thrown up at up to `up` px a second, landing between `from` and `to` px along the line. */
++const fan = (count, from, to, up, fall, { size, drag, life }) =>
++  Array.from({ length: count }, (_, i) => ({
++    ...paper(i, size * (0.8 + 0.4 * chance(i, 4)), life),
++    startX: 0,
++    startY: 0,
++    far: from + ((to - from) * (i + chance(i, 1))) / count,
++    up: up * (0.3 + 0.7 * chance(i, 2)),
++    fall: fall * (0.75 + 0.5 * chance(i, 3)),
++    drag,
++  }))
++
++/**
++ * Where a piece is `t` seconds after it was thrown, in px from where it was
++ * thrown, x towards the end of the line; null once it has gone. The air stops
++ * the throw (`drag`), and then it comes down at its own steady speed (`fall`).
++ */
++export function pieceAt(piece, t) {
++  if (t < 0 || t >= piece.life) return null
++  const slowed = 1 - Math.exp(-piece.drag * t)
++  return {
++    x: piece.startX + piece.far * slowed,
++    y: piece.startY + piece.fall * t - ((piece.up + piece.fall) / piece.drag) * slowed,
++    turn: piece.angle + piece.spin * t,
++    // Seen edge on and face on by turns, as paper is when it falls.
++    flat: Math.cos(piece.tumble * t),
++    alpha: Math.min(1, (piece.life - t) / (0.35 * piece.life)),
++  }
++}
++
++/** The box, in px from where they are thrown, that all the `pieces` stay inside. */
++function reach(pieces) {
++  let [left, top, right, bottom] = [0, 0, 0, 0]
++  for (const piece of pieces) {
++    const edge = Math.max(piece.width, piece.height)
++    for (let step = 0; step <= 40; step += 1) {
++      const { x, y } = pieceAt(piece, (piece.life * 0.999 * step) / 40)
++      left = Math.min(left, x - edge)
++      right = Math.max(right, x + edge)
++      top = Math.min(top, y - edge)
++      bottom = Math.max(bottom, y + edge)
++    }
++  }
++  return {
++    left: Math.floor(left),
++    top: Math.floor(top),
++    width: Math.ceil(right) - Math.floor(left),
++    height: Math.ceil(bottom) - Math.floor(top),
++  }
++}
++
++const burst = (delay, pieces) => ({
++  delay,
++  pieces,
++  life: Math.max(...pieces.map((piece) => piece.life)),
++  ...reach(pieces),
++})
++
++/** What each moment throws, `delay` seconds after it. */
++export const BURSTS = {
++  tick: burst(0.13, ring(12, 19, 46, { size: 6.5, drag: 9, life: 0.55 })),
++  // A week's number and the medal are at the start edge, so theirs flies towards the end one.
++  week: burst(0.2, fan(28, -56, 200, 640, 210, { size: 8, drag: 4.6, life: 1.15 })),
++  // The medal lands at 0.55 seconds.
++  module: burst(0.55, fan(72, -84, 345, 780, 300, { size: 11, drag: 3.3, life: 1.8 })),
++}
+diff --git a/src/lib/confetti.test.js b/src/lib/confetti.test.js
+new file mode 100644
+index 0000000..f4dd1fd
+--- /dev/null
++++ b/src/lib/confetti.test.js
+@@ -0,0 +1,50 @@
++import { describe, it, expect } from 'vitest'
++
++import { BURSTS, pieceAt } from './confetti'
++import tailwindConfig from '../../tailwind.config.js'
++
++const kinds = Object.entries(BURSTS)
++/** Every place each piece of a burst passes through, finer than a screen can show. */
++const path = (piece) =>
++  Array.from({ length: 400 }, (_, i) => pieceAt(piece, (piece.life * i) / 400))
++
++describe('the confetti', () => {
++  it.each(kinds)('stays inside its canvas, whose edge would cut it off (%s)', (_, burst) => {
++    for (const piece of burst.pieces) {
++      // Turned any way, a piece reaches no further than half its diagonal.
++      const half = Math.hypot(piece.width, piece.height) / 2
++      const all = path(piece)
++      const [xs, ys] = [all.map((at) => at.x), all.map((at) => at.y)]
++      expect(Math.min(...xs) - half).toBeGreaterThanOrEqual(burst.left)
++      expect(Math.max(...xs) + half).toBeLessThanOrEqual(burst.left + burst.width)
++      expect(Math.min(...ys) - half).toBeGreaterThanOrEqual(burst.top)
++      expect(Math.max(...ys) + half).toBeLessThanOrEqual(burst.top + burst.height)
++    }
++  })
++
++  it.each(kinds)('fades out, and is all gone by the end (%s)', (_, burst) => {
++    for (const piece of burst.pieces) {
++      expect(pieceAt(piece, 0).alpha).toBe(1)
++      expect(pieceAt(piece, piece.life * 0.99).alpha).toBeLessThan(0.05)
++      expect(pieceAt(piece, burst.life)).toBeNull()
++    }
++  })
++
++  it('is thrown up and comes down again, for a week and a module', () => {
++    for (const { pieces } of [BURSTS.week, BURSTS.module]) {
++      for (const piece of pieces) {
++        const heights = path(piece).map((at) => at.y)
++        const peak = Math.min(...heights)
++        expect(peak).toBeLessThan(0)
++        expect(heights.at(-1)).toBeGreaterThan(peak)
++      }
++    }
++  })
++
++  it('wears ALX’s colours, and only those', () => {
++    const { cobalt, lime, alxgreen, violet } = tailwindConfig.theme.extend.colors
++    const brand = [cobalt, lime, alxgreen, violet].map((c) => (c.DEFAULT ?? c).toUpperCase())
++    const worn = new Set(kinds.flatMap(([, { pieces }]) => pieces.map((p) => p.colour.toUpperCase())))
++    expect([...worn].sort()).toEqual(brand.sort())
++  })
++})
+diff --git a/tailwind.config.js b/tailwind.config.js
+index 3772fd9..8290f14 100644
+--- a/tailwind.config.js
++++ b/tailwind.config.js
+@@ -84,4 +84,8 @@ export default {
+       },
+     },
+   },
++  plugins: [
++    // What sits on a cobalt surface (.on-cobalt), in both themes: one element stronger than dark:.
++    ({ addVariant }) => addVariant('on-cobalt', 'html .on-cobalt &'),
++  ],
+ }
+-- 
+2.43.0
+

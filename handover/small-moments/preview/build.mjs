@@ -8,11 +8,11 @@ const load = (name) => import(pathToFileURL(require.resolve(name)).href)
 const { build } = await import(pathToFileURL(live + 'node_modules/vite/dist/node/index.js').href)
 const react = (await load('@vitejs/plugin-react')).default, tailwind = (await load('tailwindcss')).default, prefix = (await load('autoprefixer')).default
 const theme = (await import(pathToFileURL(live + 'tailwind.config.js').href)).default
-const used = ['CurrentFocusCard', 'LessonRow', 'GradedBadge', 'SteadyText', 'WeekAccordion', 'MilestoneCelebration', 'Medal']
+const used = ['CurrentFocusCard', 'LessonRow', 'GradedBadge', 'SteadyText', 'WeekAccordion', 'MilestoneCelebration', 'Medal', 'Burst', 'PaceStatusCard', 'GameRow', 'CleanSheetRow', 'SelectXiRow', 'CleanSheetArt', 'SelectXiArt']
 let still = 0
 await build({
   root: here + 'page', configFile: false, logLevel: 'warn', base: './',
-  define: { __SIZE__: JSON.stringify('All three add about 1.6 KB to Pace’s download, which is under 1%.') },
+  define: { __SIZE__: JSON.stringify('All of it adds about 4 KB to Pace’s first download, around 2%.') },
   resolve: { alias: [{ find: /^@\//, replacement: live + 'src/' }, { find: /^@now\//, replacement: now + 'src/' }, ...['react', 'react-dom', 'lucide-react'].map((m) => ({ find: new RegExp(`^${m}(/|$)`), replacement: `${live}node_modules/${m}$1` }))] },
   plugins: [{ name: 'nothing-is-posted', enforce: 'pre', resolveId: (id) => (/\/lib\/share$/.test(id) ? here + 'page/share.js' : null) }, react()],
   css: { postcss: { plugins: [tailwind({ ...theme, content: [...used.flatMap((c) => [`${live}src/components/${c}.jsx`, `${now}src/components/${c}.jsx`]), here + 'page/*.jsx'] }), prefix(),
@@ -24,7 +24,7 @@ if (!still) throw new Error('the reduced-motion rule is not where it was')
 const files = readdirSync(here + 'dist/assets'), read = (end) => readFileSync(`${here}dist/assets/${files.find((f) => f.endsWith(end))}`, 'utf8')
 if (files.length !== 2) throw new Error('more than a script and a stylesheet: ' + files)
 const js = read('.js').replace(/<\/(script)/gi, '<\\/$1'), css = read('.css')
-const about = 'A preview of three small animations for the ALX Pace learning app, to try on a phone: a tick that pops into its box, a week’s number that bounces as it turns green, and a ribboned medal that drops in when a module is finished. A switch compares them with the app as it is today. Navy, lime and blue, in light and dark.'
+const about = 'A preview of proposed changes to the ALX Pace learning app, to try on a phone: a catch-up card in ALX blue and lime that holds two daily games, and three animations with confetti, for a ticked lesson, a finished week and a finished module, whose ribboned medal drops in. A switch compares them with the app as it is today. Navy, lime and blue, in light and dark.'
 const page = `<title>Pace animations preview</title>
 <meta name="claude:search" content="${about}">
 <meta name="claude:viewport-fit-sides" content="cover">
