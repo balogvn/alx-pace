@@ -1,0 +1,744 @@
+From 29d19ee6d27988983840f76fa801a517342850fb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 13:40:31 +0000
+Subject: [PATCH] Count each finished Clean Sheet, as its own number on the
+ dashboard
+
+Plays weren't counted, and past plays can't be recovered. Finishing the
+day's sheet now sends one anonymous GoatCounter event, named with how many
+of its three mistakes were found (clean-sheet-found-3). It goes with the
+flag that ends the sheet, so a reload never sends it again, and practice
+tables never send it.
+
+The dashboard shows the sheets finished, how many had all three mistakes
+found and the mistakes found altogether, in a card of their own. readDay
+leaves these events out of the visits, on the page and in the Slack digest,
+so the visits still compare with the months before. GoatCounter's own page
+counts them as visits, and the page and the digest say what is left out.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
+---
+ CLAUDE.md                                  | 10 ++-
+ README.md                                  | 10 ++-
+ scripts/metrics/sample.mjs                 | 15 +++-
+ src/App.cleanSheet.test.js                 | 58 ++++++++++++++
+ src/App.jsx                                | 12 ++-
+ src/lib/analytics.js                       |  9 +++
+ src/lib/analytics.test.js                  | 59 +++++++++-----
+ src/metrics/dashboard/Dashboard.jsx        | 90 ++++++++++++++++++++--
+ src/metrics/dashboard/cleanSheets.test.jsx | 90 ++++++++++++++++++++++
+ src/metrics/metrics.test.js                | 24 ++++++
+ src/metrics/model.js                       | 38 ++++++++-
+ src/metrics/slack.js                       |  2 +-
+ 12 files changed, 375 insertions(+), 42 deletions(-)
+ create mode 100644 src/metrics/dashboard/cleanSheets.test.jsx
+
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 23b260a..b99ea86 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -245,7 +245,9 @@ vendor script, DNT and GPC honoured, aggregate counts only.
+   on it.)
+ - The daily event is sent with `ns=true` (count every hit): the app already
+   sends it once a day, and GoatCounter's own 8-hour sessions would merge
+-  learners behind one address.
++  learners behind one address. So is `clean-sheet-found-N`, sent by the flag
++  that finishes the day's Clean Sheet (never a practice table), with how many of
++  its three mistakes were found.
+ - Event names are a contract with the dashboard. `readDay` in
+   `src/metrics/model.js` reads every set the app has ever sent (its comment
+   lists them); a new name needs a reading there, or its days read as empty.
+@@ -292,7 +294,11 @@ GoatCounter API → scripts/metrics/collect.mjs (metrics.yml, daily 05:23 UTC,
+   The Slack digest's link opens its week that way; a link, never a button
+   (Slack sends a button's click to the app, which a webhook can't answer).
+ - Visits lead the page and the digest: GoatCounter's own count (every path's
+-  visits, events included), which is what its dashboard shows. The digest
++  visits, events included), all but the finished Clean Sheets. `readDay` keeps
++  those apart as a number of their own, so the visits still compare with the
++  months before they were counted; GoatCounter's own page counts them as visits
++  and shows that many more. The page shows no number for days before the first
++  one counted, since the puzzle was already out. The digest
+   leads with the running total since counting began, to the day before it
+   posts (the week's Thursday, on a Friday), then the week's own visits; the
+   page counts the days picked.
+diff --git a/README.md b/README.md
+index 42e8a63..246bf9e 100644
+--- a/README.md
++++ b/README.md
+@@ -119,9 +119,11 @@ they have set a start date. Two delivery modes, best available wins:
+ [`src/lib/analytics.js`](src/lib/analytics.js) reports aggregate, cookieless
+ tallies to the free [GoatCounter](https://www.goatcounter.com) site `alxpace`
+ (set in [`src/lib/analyticsConfig.js`](src/lib/analyticsConfig.js)): app opens,
+-installed-vs-browser, and once per device per day one event naming the
++installed-vs-browser, once per device per day one event naming the
+ learner's week and pace together (`week-4-behind`; other programs prefix their
+-weeks, `gd-week-5-behind`). Never anything identifying a learner. Do Not Track
++weeks, `gd-week-5-behind`), and each day's Clean Sheet as it is finished, with
++how many of its three mistakes were found (`clean-sheet-found-3`; practice
++tables are never counted). Never anything identifying a learner. Do Not Track
+ and Global Privacy Control are honored, and no third-party script runs (plain
+ GET beacons).
+ 
+@@ -136,7 +138,9 @@ limit. The dashboard reads every set of events the app has sent since 20 July
+ [alxprograms.github.io/alx-pace/metrics/](https://alxprograms.github.io/alx-pace/metrics/)
+ leads with GoatCounter's own number, its **visits** (every page view and event
+ it recorded, the "N out of M visits shown" on its page), with what a visit is
+-written beside it. Then the charts: active learners each day, the pace mix,
++written beside it. Finished **Clean Sheets** are left out of the visits and have
++a card of their own, so GoatCounter's page shows that many visits more. Then the
++charts: active learners each day, the pace mix,
+ and where in the course learners are, with what each chart says written
+ beside it. Every number is an exact count, never an average: learners on one
+ day, and over several days **learner-days** (one learner on one day), since
+diff --git a/scripts/metrics/sample.mjs b/scripts/metrics/sample.mjs
+index b9578c7..6c7159d 100644
+--- a/scripts/metrics/sample.mjs
++++ b/scripts/metrics/sample.mjs
+@@ -10,8 +10,9 @@
+  * the app has sent three sets of daily events (see readDay in
+  * src/metrics/model.js), so the sample does too, and the dashboard is checked
+  * against all three. A weekday rhythm, a cohort moving week by week through
+- * Data Analytics, a pace mix, installed and browser opens. Never committed to
+- * the `metrics` branch.
++ * Data Analytics, a pace mix, installed and browser opens, and from the day
++ * counting them began, finished Clean Sheets. Never committed to the `metrics`
++ * branch.
+  */
+ import { addDays, buildFile, dayRange, STATUSES, todayUTC } from '../../src/metrics/model.js'
+ import { COLLECT_FROM } from '../../src/metrics/config.js'
+@@ -20,9 +21,10 @@ import { stringifyFile } from './io.mjs'
+ const args = process.argv.slice(2)
+ const to = args.includes('--today') ? args[args.indexOf('--today') + 1] : todayUTC()
+ 
+-// When each set of events began (the third is this change's; a guess at its deploy).
++// When each set of events began, and the count of finished Clean Sheets.
+ const PROGRAM_FROM = '2026-10-04'
+ const SINGLE_FROM = '2026-10-12'
++const SHEETS_FROM = '2026-12-23'
+ 
+ let seed = 42
+ const rand = () => ((seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32)
+@@ -56,6 +58,13 @@ dayRange(COLLECT_FROM, to).forEach((day, i) => {
+       STATUSES.forEach((s, k) => parts[k] > 0 && (counts[`status-${s}`] = (counts[`status-${s}`] ?? 0) + parts[k]))
+     }
+   }
++  if (day >= SHEETS_FROM) {
++    const finished = Math.round(active * (0.25 + rand() * 0.2))
++    const solved = Math.round(finished * (0.6 + rand() * 0.2))
++    counts['clean-sheet-found-3'] = solved
++    counts['clean-sheet-found-2'] = Math.ceil((finished - solved) / 2)
++    counts['clean-sheet-found-1'] = Math.floor((finished - solved) / 2)
++  }
+   days[day] = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
+ })
+ process.stdout.write(stringifyFile(buildFile(days, { site: 'alxpace', updatedAt: `${addDays(to, 0)}T05:23:00Z` })))
+diff --git a/src/App.cleanSheet.test.js b/src/App.cleanSheet.test.js
+index 5920761..61cf8fb 100644
+--- a/src/App.cleanSheet.test.js
++++ b/src/App.cleanSheet.test.js
+@@ -217,6 +217,64 @@ describe('a game', () => {
+   })
+ })
+ 
++describe('the anonymous count', () => {
++  const { hits, misses } = answers(1)
++  let sent
++
++  beforeEach(() => {
++    sent = []
++    vi.stubEnv('PROD', true)
++    vi.stubGlobal('fetch', (url) => {
++      const path = new URL(url).searchParams.get('p')
++      if (path.startsWith('clean-sheet')) sent.push(path)
++      return Promise.resolve()
++    })
++  })
++  afterEach(() => {
++    vi.unstubAllEnvs()
++    vi.unstubAllGlobals()
++  })
++
++  it('is sent once, by the flag that finishes the day’s sheet', () => {
++    render()
++    click(row())
++    flag(misses[0])
++    flag(hits[0])
++    flag(hits[1])
++    expect(sent).toEqual([])
++    flag(hits[2])
++    expect(sent).toEqual(['clean-sheet-found-3'])
++    // Looked at again, now and after a reload, it is the same finished sheet.
++    click(button('', game()))
++    click(row())
++    act(() => root.unmount())
++    root = createRoot(container)
++    render()
++    click(row())
++    click(cell(hits[0]))
++    expect(sent).toHaveLength(1)
++  })
++
++  it('says how many were found when the third miss ends it, on a sheet begun earlier', () => {
++    render({ ...LEARNER, 'alx-clean-sheet': { 1: [[...hits[0], 1], [...misses[0], 0], [...misses[1], 0]] } })
++    click(row())
++    flag(misses[2])
++    expect(sent).toEqual(['clean-sheet-found-1'])
++  })
++
++  it('leaves out practice tables', () => {
++    render()
++    click(row())
++    click(button('Hard', game()))
++    for (const at of [[0, 0], [0, 1], [1, 0], [1, 1], [2, 0], [2, 1], [3, 0], [3, 1], [4, 0]]) {
++      click(cell(at))
++      if (flagButton()) click(flagButton())
++    }
++    expect(button('Another one', game())).toBeTruthy()
++    expect(sent).toEqual([])
++  })
++})
++
+ describe('practice tables', () => {
+   it('play the same, and are never saved', () => {
+     render()
+diff --git a/src/App.jsx b/src/App.jsx
+index ac3af88..260ab88 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -11,8 +11,8 @@ import {
+ } from './lib/milestones'
+ import { computePaceStatus } from './lib/paceStatus'
+ import { saveReminderState } from './lib/reminderStore'
+-import { trackAppOpen, trackPacingDaily } from './lib/analytics'
+-import { CLEAN_SHEET_HASH } from './lib/cleanSheet'
++import { trackAppOpen, trackCleanSheet, trackPacingDaily } from './lib/analytics'
++import { CLEAN_SHEET_HASH, flagsOf, scoreOf } from './lib/cleanSheet'
+ import { useLang } from './i18n/LanguageContext'
+ import { useLearnerProfile } from './hooks/useLearnerProfile'
+ import { useTheme } from './hooks/useTheme'
+@@ -344,6 +344,12 @@ export default function App() {
+   // The day's Clean Sheet, over the page. A celebration waits for it to close:
+   // a shared link can open it on arrival, with a milestone still to be shown.
+   const [cleanSheetOpen, openCleanSheet, closeCleanSheet] = useHashOpen(CLEAN_SHEET_HASH)
++  const flagSheet = (n, flag) => {
++    flagCleanSheet(n, flag)
++    // Counted with the flag that ends it, never on seeing a finished one again.
++    const { over, found } = scoreOf([...flagsOf(cleanSheets, n), flag])
++    if (over) trackCleanSheet(found)
++  }
+ 
+   // See takeStep. Declared after shownMilestone, which it reads: a milestone
+   // dialogue that the step brought up (switching to a program with a module
+@@ -617,7 +623,7 @@ export default function App() {
+         <CleanSheet
+           today={today}
+           sheets={cleanSheets}
+-          onFlag={flagCleanSheet}
++          onFlag={flagSheet}
+           onClose={closeCleanSheet}
+         />
+       ) : shownMilestone ? (
+diff --git a/src/lib/analytics.js b/src/lib/analytics.js
+index 5b40edd..06ad15b 100644
+--- a/src/lib/analytics.js
++++ b/src/lib/analytics.js
+@@ -87,3 +87,12 @@ export function trackPacingDaily(paceStatus, program = 'da') {
+   }
+   for (const event of pacingEvents(paceStatus, program)) send(event, { everyHit: true })
+ }
++
++/**
++ * One finished daily Clean Sheet, named by how many of its three mistakes were
++ * found (`clean-sheet-found-3`). Sent as the sheet ends, and a finished sheet
++ * takes no more flags, so each is sent once and every hit counts (see send).
++ */
++export function trackCleanSheet(found) {
++  send(`clean-sheet-found-${found}`, { everyHit: true })
++}
+diff --git a/src/lib/analytics.test.js b/src/lib/analytics.test.js
+index 21cc8e4..966a403 100644
+--- a/src/lib/analytics.test.js
++++ b/src/lib/analytics.test.js
+@@ -1,6 +1,6 @@
+ // @vitest-environment jsdom
+ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+-import { pacingEvents, trackAppOpen, trackPacingDaily } from './analytics'
++import { pacingEvents, trackAppOpen, trackCleanSheet, trackPacingDaily } from './analytics'
+ 
+ /*
+   The daily pacing snapshot. Program, week and pace used to be separate
+@@ -23,27 +23,27 @@ describe('the daily pacing events', () => {
+   })
+ })
+ 
+-describe('what the first open of a day sends', () => {
+-  let hits
++let hits
+ 
+-  beforeEach(() => {
+-    hits = []
+-    vi.stubEnv('PROD', true)
+-    vi.stubGlobal(
+-      'fetch',
+-      vi.fn((url) => {
+-        hits.push(new URL(url))
+-        return Promise.resolve()
+-      }),
+-    )
+-    window.localStorage.clear()
+-  })
++beforeEach(() => {
++  hits = []
++  vi.stubEnv('PROD', true)
++  vi.stubGlobal(
++    'fetch',
++    vi.fn((url) => {
++      hits.push(new URL(url))
++      return Promise.resolve()
++    }),
++  )
++  window.localStorage.clear()
++})
+ 
+-  afterEach(() => {
+-    vi.unstubAllEnvs()
+-    vi.unstubAllGlobals()
+-  })
++afterEach(() => {
++  vi.unstubAllEnvs()
++  vi.unstubAllGlobals()
++})
+ 
++describe('what the first open of a day sends', () => {
+   it('stays within GoatCounter’s 4 hits a second, all in one burst', () => {
+     trackAppOpen()
+     trackPacingDaily({ week: 4, status: 'behind' }, 'da')
+@@ -68,3 +68,24 @@ describe('what the first open of a day sends', () => {
+     expect(hits).toHaveLength(1)
+   })
+ })
++
++describe('a finished Clean Sheet', () => {
++  it('is one event, counted every time, that says how many mistakes were found', () => {
++    trackCleanSheet(3)
++    trackCleanSheet(0)
++    expect(hits.map((u) => [u.searchParams.get('p'), u.searchParams.get('e'), u.searchParams.get('ns')])).toEqual([
++      ['clean-sheet-found-3', 'true', 'true'],
++      ['clean-sheet-found-0', 'true', 'true'],
++    ])
++  })
++
++  it.each([['doNotTrack', '1'], ['globalPrivacyControl', true]])('is not sent for a browser with %s on', (signal, on) => {
++    Object.defineProperty(window.navigator, signal, { value: on, configurable: true })
++    try {
++      trackCleanSheet(3)
++      expect(hits).toHaveLength(0)
++    } finally {
++      delete window.navigator[signal]
++    }
++  })
++})
+diff --git a/src/metrics/dashboard/Dashboard.jsx b/src/metrics/dashboard/Dashboard.jsx
+index d24619b..0e8efd6 100644
+--- a/src/metrics/dashboard/Dashboard.jsx
++++ b/src/metrics/dashboard/Dashboard.jsx
+@@ -6,7 +6,7 @@ import portrait4 from '../../assets/alx/banner-img4.webp'
+ import portrait5 from '../../assets/alx/banner-img5.webp'
+ import logo from '../../assets/alx/header-logo.svg'
+ import { APP_URL, DATA_URL } from '../config.js'
+-import { addDays, byWeek, change, lastCompleteDay, mostBehindWeek, readFile, series, shownVisits, summarize, visitKinds, weekdayPattern, STATUSES } from '../model.js'
++import { addDays, byWeek, change, lastCompleteDay, mostBehindWeek, readFile, series, sheetsSince, shownVisits, summarize, visitKinds, weekdayPattern, STATUSES } from '../model.js'
+ import { DailyActiveChart, Legend, MeterDial, PaceDial, PaceMixChart, Sparkline, WeeksChart } from './charts.jsx'
+ import { fmtChange, fmtDay, fmtInt, fmtPct } from './format.js'
+ import { LIME, PACE, PACE_ORDER } from './palette.js'
+@@ -27,7 +27,8 @@ import { chartWindow, pickDate, resolveRange, searchForSelection, selectionFromS
+   the morning's file also holds today so far, which would read as a drop.
+ 
+   Visits lead the page: GoatCounter's own count, the number its dashboard
+-  shows, with what it is written beside it.
++  shows, with what it is written beside it. Finished Clean Sheets are left out
++  of it and have a card of their own.
+ 
+   Every number is an exact count, never an average: learners are people. Over
+   one day that is learners; over several, learner-days (one learner on one
+@@ -377,7 +378,11 @@ function Report({ file, view, bounds, onSelect, askedPast }) {
+     const hasPrior = addDays(from, -length) >= first
+     const weekAgo = addDays(from, -7)
+     const weekBefore = weekAgo >= first ? series(file.days, weekAgo, weekAgo, PROGRAM)[0].active : null
+-    return { rows, s, prior, weeks, paceFrom, hasPrior, weekBefore, win, chartRows }
++    // Counting sheets began long after the first day on record, so their
++    // comparison has a start of its own.
++    const sheetsFrom = sheetsSince(file.days)
++    const sheetsChange = sheetsFrom && addDays(from, -length) >= sheetsFrom ? change(s.sheets.finished, prior.sheets.finished) : null
++    return { rows, s, prior, weeks, paceFrom, hasPrior, weekBefore, win, chartRows, sheetsFrom, sheetsChange }
+   }, [file, from, to, length, bounds.first, bounds.last])
+ 
+   const { s, prior, rows, win } = data
+@@ -407,7 +412,7 @@ function Report({ file, view, bounds, onSelect, askedPast }) {
+   const learnersChange = data.hasPrior ? change(s.learnerDays, prior.learnerDays) : null
+   const visitsChange = data.hasPrior ? change(s.visits, prior.visits) : null
+   // "Compared with" only when something on the page is.
+-  const compared = learnersChange != null || visitsChange != null || (data.hasPrior && priorPaceAll > 0)
++  const compared = learnersChange != null || visitsChange != null || data.sheetsChange != null || (data.hasPrior && priorPaceAll > 0)
+   const peakDays = s.peak ? rows.filter((r) => r.active === s.peak.active).length : 0
+   const learnersText = oneDay ? plural(s.learnerDays, 'learner', 'learners') : plural(s.learnerDays, 'learner-day', 'learner-days')
+   const shown = shownVisits(s.paths, GOATCOUNTER_LISTED)
+@@ -479,7 +484,7 @@ function Report({ file, view, bounds, onSelect, askedPast }) {
+             <p>
+               A visit is anything GoatCounter recorded for Pace: each time the app is opened (the page view), how it was opened (from the home
+               screen or in a browser), and, once a day for each learner, their week and pace. Opens from one browser within 8 hours of each
+-              other count once.
++              other count once. Finished Clean Sheets are left out: they have a number of their own, below.
+             </p>
+             <p>
+               So one learner’s first open of the day makes three visits (four or five with the app before 11 October)
+@@ -493,8 +498,14 @@ function Report({ file, view, bounds, onSelect, askedPast }) {
+               )}
+             </p>
+             <p>
+-              It is GoatCounter’s own count, the total at the top of its page, where “N out of M visits shown” means the visits on the{' '}
+-              {GOATCOUNTER_LISTED} paths it lists out of them all.{' '}
++              It is GoatCounter’s own count, the total at the top of its page
++              {s.sheets.finished > 0 && (
++                <>
++                  {' '}
++                  less the <Em>{plural(s.sheets.finished, 'Clean Sheet', 'Clean Sheets')}</Em> finished
++                </>
++              )}
++              . “N out of M visits shown” there means the visits on the {GOATCOUNTER_LISTED} paths it lists out of them all.{' '}
+               {lastCutShort
+                 ? `Counted to ${updated} West Africa Time, when these numbers were collected; GoatCounter’s ${fmtDay(to, { day: 'numeric', month: 'short' })} runs on to 01:00 there, and the morning’s numbers add its last hour.`
+                 : `Counted to the end of ${fmtDay(to, { day: 'numeric', month: 'short' })}${to === bounds.last ? '; GoatCounter’s page also counts today so far.' : ', the same as GoatCounter shows for these dates.'}`}
+@@ -593,6 +604,8 @@ function Report({ file, view, bounds, onSelect, askedPast }) {
+         </div>
+       </section>
+ 
++      <CleanSheets sheets={s.sheets} delta={data.sheetsChange} since={data.sheetsFrom} from={from} to={to} period={period} />
++
+       <Question
+         number="01"
+         kicker="Activity"
+@@ -853,6 +866,65 @@ function UniqueLearners({ unique, oneDay, period, peak, peakDays, dayName }) {
+   )
+ }
+ 
++/**
++ * Daily Clean Sheets finished: a number of its own, not part of the visits.
++ * `since` is the first day one was counted. Learners could play before that,
++ * so earlier days show no number, never a 0 that says nobody did.
++ */
++function CleanSheets({ sheets, delta, since, from, to, period }) {
++  const { finished, solved, mistakes } = sheets
++  const counted = since != null && since <= to
++  const first = since && fmtDay(since, { day: 'numeric', month: 'short', year: 'numeric' })
++  return (
++    <section className="pulse-card mt-5 grid gap-8 lg:grid-cols-12" aria-label="Clean Sheets finished">
++      <div className="min-w-0 lg:col-span-5">
++        <p className="pulse-label">Clean Sheets finished</p>
++        <div className="mt-4 flex flex-wrap items-end gap-3">
++          <p className="text-6xl font-semibold leading-none tracking-tight text-white sm:text-7xl">{counted ? fmtInt(finished) : '–'}</p>
++          <Delta value={delta} />
++        </div>
++        <p className="mt-3 text-sm text-[#A9B3D6]">
++          {!since
++            ? 'None counted yet. Each day’s are added the next morning.'
++            : !counted
++              ? `The first was counted later, on ${first}.`
++              : from < since
++                ? `Since the first was counted, on ${first}`
++                : `Finished ${period}`}
++        </p>
++        {finished > 0 && (
++          <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-white/[0.08] pt-4">
++            <div>
++              <dt className="text-xs text-[#A9B3D6]">All three mistakes found</dt>
++              <dd className="mt-1 text-xl font-semibold text-white">
++                {fmtInt(solved)} <span className="ms-0.5 text-xs font-normal text-[#A9B3D6]">{fmtPct(solved / finished)}</span>
++              </dd>
++            </div>
++            <div>
++              <dt className="text-xs text-[#A9B3D6]">Mistakes found</dt>
++              <dd className="mt-1 text-xl font-semibold text-white">{fmtInt(mistakes)}</dd>
++            </div>
++          </dl>
++        )}
++      </div>
++      <div className="min-w-0 lg:col-span-7 lg:border-s lg:border-white/[0.08] lg:ps-8">
++        <h3 className="text-sm font-semibold text-white">What is counted</h3>
++        <div className="mt-3 space-y-3 text-sm leading-relaxed text-[#A9B3D6]">
++          <p>
++            Clean Sheet is the daily puzzle in Pace: a small table with three mistakes to find. Each day’s sheet is counted as it is finished,
++            once in each browser: when the third mistake is found, or at the third miss.
++          </p>
++          <p>
++            Practice tables and sheets left halfway aren’t counted. Anyone can play from a shared link, without a course under way, so this
++            is a number of sheets, not of learners.
++          </p>
++          <p>They aren’t in the visits above. GoatCounter counts each one as a visit, so its own total is higher by this many.</p>
++        </div>
++      </div>
++    </section>
++  )
++}
++
+ /** One kind of visit, in the visits card. */
+ function VisitKind({ label, value }) {
+   return (
+@@ -967,7 +1039,9 @@ function Footer() {
+         </li>
+         <li>Every number is an exact count. Nothing is averaged: learners are people, and an average of people is never a whole number.</li>
+         <li>Week is the learner’s week by the course calendar, from their start date; pace is worked out from the lessons they have ticked.</li>
+-        <li>A visit is GoatCounter’s count: every page view and event it recorded (see “What a visit is”, above).</li>
++        <li>
++          A visit is GoatCounter’s count: every page view and event it recorded, except finished Clean Sheets (see “What a visit is”, above).
++        </li>
+       </ul>
+       <p className="mt-4">
+         Collected from{' '}
+diff --git a/src/metrics/dashboard/cleanSheets.test.jsx b/src/metrics/dashboard/cleanSheets.test.jsx
+new file mode 100644
+index 0000000..a658996
+--- /dev/null
++++ b/src/metrics/dashboard/cleanSheets.test.jsx
+@@ -0,0 +1,90 @@
++// @vitest-environment jsdom
++import { act } from 'react'
++import { createRoot } from 'react-dom/client'
++import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
++import Dashboard from './Dashboard.jsx'
++
++/*
++  Finished Clean Sheets on the page: a number of their own, left out of the
++  visits, and none at all for the days before they were counted. Learners could
++  play then, so a 0 there would be untrue.
++*/
++
++const learners = (n) => ({ '/': 10, 'open-browser': 10, 'week-4-on-track': n })
++const DAYS = {
++  '2026-12-20': learners(5),
++  '2026-12-21': learners(5),
++  '2026-12-22': learners(5),
++  '2026-12-23': { ...learners(5), 'clean-sheet-found-3': 1, 'clean-sheet-found-0': 1 },
++  '2026-12-24': { ...learners(5), 'clean-sheet-found-3': 2 },
++  '2026-12-25': { ...learners(5), 'clean-sheet-found-3': 3, 'clean-sheet-found-2': 1 },
++  '2026-12-26': { ...learners(5), 'clean-sheet-found-1': 2 },
++}
++
++let container
++let root
++
++beforeEach(() => {
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true
++  globalThis.ResizeObserver ??= class {
++    observe() {}
++    disconnect() {}
++  }
++  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
++  container = document.createElement('div')
++  document.body.appendChild(container)
++  root = createRoot(container)
++})
++
++afterEach(() => {
++  act(() => root.unmount())
++  container.remove()
++  vi.restoreAllMocks()
++  vi.unstubAllGlobals()
++  window.history.replaceState(null, '', '/')
++})
++
++const open = async (search, days = DAYS) => {
++  const file = { version: 1, site: 'alxpace', updatedAt: '2026-12-27T05:23:00Z', days }
++  vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => file }))
++  window.history.replaceState(null, '', `/${search}`)
++  await act(async () => root.render(<Dashboard />))
++}
++const card = (label) => container.querySelector(`section[aria-label="${label}"]`)
++/** A card's big number, then its smaller ones. */
++const figures = (label) => [card(label).querySelector('.text-6xl'), ...card(label).querySelectorAll('dd')].map((el) => el.textContent)
++
++describe('Clean Sheets on the dashboard', () => {
++  it('have a number of their own, left out of the visits', async () => {
++    await open('?range=all')
++    expect(figures('Clean Sheets finished')).toEqual(['10', '6 60%', '22'])
++    expect(card('Clean Sheets finished').textContent).toContain('Since the first was counted, on 23 Dec 2026')
++    // 25 visits on each of the 7 days; GoatCounter's own page would say 185.
++    expect(figures('Visits')).toEqual(['175', '70', '70', '35'])
++    expect(card('Visits').textContent).toContain('its page less the 10 Clean Sheets finished. “N out of M')
++  })
++
++  it('show no number for days before they were counted', async () => {
++    await open('?from=2026-12-20&to=2026-12-22')
++    expect(figures('Clean Sheets finished')).toEqual(['–'])
++    expect(card('Clean Sheets finished').textContent).toContain('The first was counted later, on 23 Dec 2026.')
++    expect(card('Visits').textContent).toContain('the total at the top of its page. “N out of M')
++  })
++
++  it('show none counted until the first one is', async () => {
++    await open('?range=all', { '2026-12-20': learners(5), '2026-12-21': learners(5) })
++    expect(figures('Clean Sheets finished')).toEqual(['–'])
++    expect(card('Clean Sheets finished').textContent).toContain('None counted yet.')
++  })
++
++  it('are compared only with days on which they were counted too', async () => {
++    await open('?from=2026-12-25&to=2026-12-26')
++    expect(card('Clean Sheets finished').textContent).toContain('6↑ 50%Finished over these 2 days')
++    await act(async () => root.unmount())
++    root = createRoot(container)
++    await open('?from=2026-12-24&to=2026-12-25')
++    expect(card('Clean Sheets finished').textContent).toContain('6Finished over these 2 days')
++    // The visits have been counted all along, so theirs is still there.
++    expect(card('Visits').textContent).toContain('50level')
++  })
++})
+diff --git a/src/metrics/metrics.test.js b/src/metrics/metrics.test.js
+index 8dad912..b4b7201 100644
+--- a/src/metrics/metrics.test.js
++++ b/src/metrics/metrics.test.js
+@@ -15,6 +15,7 @@ import {
+   readDay,
+   readFile,
+   series,
++  sheetsSince,
+   summarize,
+   thursdayBefore,
+   todayWAT,
+@@ -237,6 +238,22 @@ describe('a stretch of days', () => {
+     })
+   })
+ 
++  it('counts finished Clean Sheets on their own, never as visits', () => {
++    const played = {
++      ...days,
++      '2026-10-06': { ...days['2026-10-06'], 'clean-sheet-found-3': 4, 'clean-sheet-found-1': 2 },
++      '2026-10-07': { 'clean-sheet-found-3': 1, 'clean-sheet-found-0': 1 },
++    }
++    const before = summarize(series(days, '2026-10-05', '2026-10-08'))
++    const s = summarize(series(played, '2026-10-05', '2026-10-08'))
++    // Five with all three found, two with one, one with none.
++    expect(s.sheets).toEqual({ finished: 8, solved: 5, mistakes: 17 })
++    expect(before.sheets).toEqual({ finished: 0, solved: 0, mistakes: 0 })
++    expect({ ...s, sheets: null }).toEqual({ ...before, sheets: null })
++    expect(sheetsSince(played)).toBe('2026-10-06')
++    expect(sheetsSince(days)).toBeNull()
++  })
++
+   it('counts learner-days over every day in it, empty days too', () => {
+     const s = summarize(series(days, '2026-10-05', '2026-10-08'))
+     expect(s.days).toBe(4)
+@@ -400,6 +417,13 @@ describe('the Friday digest', () => {
+     expect(JSON.stringify(msg)).toContain('counted from 2 Oct 2026 to Tuesday 13 Oct')
+   })
+ 
++  it('leaves finished Clean Sheets out of its visits, and says so', () => {
++    const played = { ...days, '2026-10-12': { ...days['2026-10-12'], 'clean-sheet-found-3': 7 } }
++    const d = weeklyDigest(played, '2026-10-16')
++    expect(d).toEqual(weeklyDigest(days, '2026-10-16'))
++    expect(digestMessage(d).blocks.at(-1).elements[0].text).toMatch(/^Visits are every page view and event GoatCounter recorded, except finished Clean Sheets, counted from /)
++  })
++
+   it('says where the total stops, not "so far", when collecting stopped before the week ended', () => {
+     // Nothing stored after Monday 12 Oct: the key removed, say, so the job collects nothing.
+     const stopped = Object.fromEntries(Object.entries(days).filter(([day]) => day <= '2026-10-12'))
+diff --git a/src/metrics/model.js b/src/metrics/model.js
+index 140392a..56245e5 100644
+--- a/src/metrics/model.js
++++ b/src/metrics/model.js
+@@ -13,6 +13,8 @@
+  * on two devices counts twice; one whose browser sends Do Not Track or
+  * Global Privacy Control is not counted. App opens (`/`, `open-*`) are
+  * GoatCounter visits: opens by one browser within 8 hours count once.
++ * `clean-sheet-found-3` is a daily puzzle finished, with how many of its
++ * three mistakes were found: a number of its own, never part of the visits.
+  *
+  * THE STORED FILE (metrics.json on the `metrics` branch)
+  *   { version: 1, site, updatedAt, firstDay, lastDay,
+@@ -23,6 +25,9 @@
+ 
+ export const STATUSES = ['behind', 'on-track', 'ahead']
+ 
++/** A finished daily Clean Sheet, by how many of its three mistakes were found. */
++const SHEET = /^clean-sheet-found-([0-3])$/
++
+ /* ---------- dates: 'YYYY-MM-DD' strings, computed in UTC ---------- */
+ 
+ const DAY_MS = 86_400_000
+@@ -187,7 +192,17 @@ export function readDay(counts = {}, program = 'da') {
+   const status = Object.fromEntries(STATUSES.map((s) => [s, program === 'da' ? (counts[`status-${s}`] ?? 0) : 0]))
+   const weeks = {}
+   const weekStatus = {}
++  const paths = {}
++  const sheets = { finished: 0, solved: 0, mistakes: 0 }
+   for (const [key, n] of Object.entries(counts)) {
++    const found = SHEET.exec(key)?.[1]
++    if (found) {
++      sheets.finished += n
++      sheets.solved += found === '3' ? n : 0
++      sheets.mistakes += Number(found) * n
++      continue
++    }
++    paths[key] = n
+     const m = weekRe.exec(key)
+     if (!m) continue
+     const week = m[1]
+@@ -200,9 +215,15 @@ export function readDay(counts = {}, program = 'da') {
+   }
+   return {
+     active: Object.values(weeks).reduce((a, b) => a + b, 0),
+-    // GoatCounter's own count: every path's visits, events included.
+-    visits: Object.values(counts).reduce((a, b) => a + b, 0),
+-    paths: counts,
++    // GoatCounter's own count: every path's visits, events included, all but
++    // the finished Clean Sheets. The puzzle came five months into the count,
++    // and left in, it would read as more visits rather than as itself.
++    visits: Object.values(paths).reduce((a, b) => a + b, 0),
++    paths,
++    // Daily Clean Sheets finished, how many of those had all three mistakes
++    // found, and the mistakes found in all of them. Every program's, and
++    // anyone's who opened a shared sheet.
++    sheets,
+     status,
+     weeks,
+     weekStatus,
+@@ -252,6 +273,11 @@ export function summarize(rows) {
+     days: n,
+     visits: sum(rows, (r) => r.visits ?? 0),
+     paths,
++    sheets: {
++      finished: sum(rows, (r) => r.sheets.finished),
++      solved: sum(rows, (r) => r.sheets.solved),
++      mistakes: sum(rows, (r) => r.sheets.mistakes),
++    },
+     learnerDays,
+     peak: peak && peak.active > 0 ? { day: peak.day, active: peak.active } : null,
+     // Unique learners: nothing identifies a learner from one day to the next,
+@@ -341,6 +367,12 @@ export function visitKinds(paths) {
+   return kinds
+ }
+ 
++/** The first day on record with a finished Clean Sheet, or null when none has been counted. */
++export const sheetsSince = (days) =>
++  Object.keys(days)
++    .filter((day) => readDay(days[day]).sheets.finished > 0)
++    .sort()[0] ?? null
++
+ /** The change from `before` to `after` as a fraction (0.12 = +12%); null with nothing before. */
+ export const change = (after, before) => (before > 0 ? (after - before) / before : null)
+ 
+diff --git a/src/metrics/slack.js b/src/metrics/slack.js
+index eac5cdb..b944b3f 100644
+--- a/src/metrics/slack.js
++++ b/src/metrics/slack.js
+@@ -101,7 +101,7 @@ export function digestMessage(d) {
+         elements: [
+           {
+             type: 'mrkdwn',
+-            text: `Visits are every page view and event GoatCounter recorded, counted from ${since} to ${fmtDay(d.through, { weekday: 'long', day: 'numeric', month: 'short' })}; a learner-day is one learner on one day they opened Pace. The dashboard explains these and unique learners. Learners who opt out of tracking are not counted.`,
++            text: `Visits are every page view and event GoatCounter recorded, except finished Clean Sheets, counted from ${since} to ${fmtDay(d.through, { weekday: 'long', day: 'numeric', month: 'short' })}; a learner-day is one learner on one day they opened Pace. The dashboard explains these and unique learners. Learners who opt out of tracking are not counted.`,
+           },
+         ],
+       },
+-- 
+2.43.0
+
