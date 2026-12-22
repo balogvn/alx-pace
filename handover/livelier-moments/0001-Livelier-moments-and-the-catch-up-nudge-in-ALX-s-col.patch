@@ -1,4 +1,4 @@
-From 29a487bab6437caabdd00c67d972e0506052659b Mon Sep 17 00:00:00 2001
+From b9e47369fd658cd70090ecaf097a924d026ea3d1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 18:43:14 +0000
 Subject: [PATCH] Livelier moments, and the catch-up nudge in ALX's colours
@@ -13,12 +13,14 @@ plays as Pace opens, nothing loops, and reduced motion stills it all.
 The catch-up nudge, which holds the two games, was amber, the colour of
 graded tests. It is now cobalt with lime, and "Catch up first" matches it.
 
-The finished-module card scrolls. On small phones its title and X were above
-the top of the screen, out of reach.
+The finished-module card scrolls. On a 360x640 screen or smaller its X and
+title were above the top of the screen, out of reach.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
 ---
+ CLAUDE.md                               |  22 ++
+ README.md                               |  25 +-
  src/App.a11y.test.js                    |  15 +-
  src/App.catchUp.test.js                 |   2 +-
  src/App.moments.test.js                 | 176 ++++++++++
@@ -39,7 +41,7 @@ Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
  src/lib/confetti.js                     | 103 ++++++
  src/lib/confetti.test.js                |  50 +++
  tailwind.config.js                      |   4 +
- 20 files changed, 1121 insertions(+), 77 deletions(-)
+ 22 files changed, 1158 insertions(+), 87 deletions(-)
  create mode 100644 src/App.moments.test.js
  create mode 100644 src/components/Burst.jsx
  create mode 100644 src/components/Medal.jsx
@@ -47,6 +49,108 @@ Claude-Session: https://claude.ai/code/session_01DGjxh1fXGzgVXr3sc76gsb
  create mode 100644 src/lib/confetti.js
  create mode 100644 src/lib/confetti.test.js
 
+diff --git a/CLAUDE.md b/CLAUDE.md
+index d8ef8ad..4622ba4 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -240,6 +240,28 @@ included. Each call is saved with its verdict, so past results survive.
+ - `GameParts.jsx`, `GameRow.jsx`, `seeded.js` and `daily.js` serve both games. After
+   changing one, look at both; `seeded.js` changes every puzzle in each.
+ 
++### Moments
++
++A tick, a finished week and a finished module are each marked as they happen
++(`useWentUp`, `Burst.jsx`, `Medal.jsx`, the `pop-`, `sweep`, `flare` and `medal-`
++styles in `index.css`).
++
++- **Mark the change, never the state.** Every finished lesson is drawn ticked on
++  every visit, so a style that goes with being ticked would set off the whole page
++  each time Pace opens. `useWentUp(value)` is true only once `value` has gone up on
++  screen. `App.moments.test.js` holds this.
++- **Play once, and move no row.** Styles animate `transform` and `opacity` only
++  (and the tick's own stroke), so a lesson stays under the finger ticking it. The
++  reduced-motion rule in `index.css` stills every style; `Burst.jsx` draws on a
++  canvas, which that rule can't reach, so it asks for itself.
++- **Confetti is one canvas a burst, not an element a piece.** As elements, a
++  finished module's took a slow phone twice as long to show the card. The canvas
++  takes no room until its moment, and a burst out of sight or behind an open
++  dialogue is skipped. `confetti.js` says where each piece is; its test keeps every
++  piece inside its canvas.
++- **Write class names out whole.** Tailwind drops any style in `@layer components`
++  whose name it can't find in the source, so one built from a string is lost.
++
+ ### PWA and reminders
+ 
+ `public/sw.js` is hand-written: navigations network-first (caching only
+diff --git a/README.md b/README.md
+index 9414b96..d926488 100644
+--- a/README.md
++++ b/README.md
+@@ -58,6 +58,7 @@ runs after those gates pass on `main`.
+ | **Get ahead** | Once this week is done, the focus card says so and lists the first three open items of the next week with anything to tick (catch-up weeks skipped), so there is always something to tick; from the next visit, the week's ticks fold behind *Show N done*. A learner with anything overdue catches up first instead. |
+ | **Graded Milestones** | Evaluation quizzes, graded tests, integrated projects, module quizzes and mastery projects due this week are surfaced prominently; once all of them were done before a visit, the card is one green line. |
+ | **Progress** | Overall % complete across every item in the program, plus per-week counts. In an active week the status card also shows it in one line ("41% · 11 of 27"), and in Creative Tech the progress card names the module of the week (*Module 3 of 10 · Poster Design & Visual Composition*, 0/31). |
++| **Moments** | A lesson ticked, a week finished and a module finished are each marked once, as they happen: the box jumps and its tick is drawn; the week's number flips over into a green tick with a burst of confetti; a medal with the module's code drops into the card that offers the LinkedIn post. Nothing plays as Pace opens, and nothing loops. A phone set to reduce motion shows the medal and moves nothing. |
+ | **Your pace** | Where the learner stands against the plan, by the status card's own rule (see [The finish forecast](#the-finish-forecast)): *On track for Dec 16, 2026*, *≈ 4 weeks behind · oldest open: Week 3* or *≈ 2 weeks ahead of plan*, with the finish that puts them on, from the first visit. Lessons (or items) a week follow once a week's worth is ticked. |
+ | **Clean Sheet** | A daily puzzle, opened from the foot of the status card: a small table, the same for everyone that day, with three mistakes to find before three misses. Each one found says why it is wrong and what would catch it in a real spreadsheet (*=COUNTBLANK(D2:D7) counts the empty cells. Here it gives 1.*). Easy on Monday, hard on Sunday; practice tables any time; the result shares to WhatsApp, and its link (`#clean-sheet`) opens the puzzle for anyone. A missed day costs nothing. Every sheet is worked out from its date on the phone, so it is free, works offline and never runs out. |
+ | **Select XI** | A daily SQL game, beside Clean Sheet in the status card for Data Analytics learners. The learner is the database: three queries, the same for everyone that day, each fill one line of a football team with the players they return, and three wrong calls end the match. A wrong pick shows why its row isn't returned (*NULL <> 'Drums'* unknown), every query ends with a one-line lesson, and tapping a keyword says what it does. Easy on Monday, hard on Sunday; practice matches any time; the result shares to WhatsApp, and its link (`#select-xi`) opens the game for anyone. Like Clean Sheet it is worked out from the date on the phone, and a missed day costs nothing. |
+@@ -469,18 +470,21 @@ src/
+ │   ├── selectXi.js          # Select XI: which team is whose day, scores, sharing (pure)
+ │   ├── seeded.js            # both games' randomness: the same number, the same puzzle
+ │   ├── daily.js             # both games' days: which number is today's
++│   ├── confetti.js          # the confetti: its pieces, and where each is by when (pure)
+ │   └── appUrl.js            # canonical address + per-program share URLs
+ ├── hooks/
+ │   ├── useLocalStorage.js   # defensive persisted state (pure updaters, cross-tab sync)
+ │   ├── useLearnerProfile.js # the zero-login profile (name/date/completed)
+ │   ├── useDialog.js         # focus, Escape and Tab for a dialogue over the page
+ │   ├── useHashOpen.js       # a dialogue the Back button closes and a link opens
++│   ├── useWentUp.js         # the moment something is ticked or finished, to mark it once
+ │   └── useTheme.js          # light/dark, persisted
+ ├── components/              # AlxLogo, PersonalizationWidget, ProgramPicker,
+ │                            # CurrentFocusCard, GradedMilestonesAlert, ProgressBar,
+ │                            # WeekAccordion, CountdownState, GraduationState,
+-│                            # StartDatePrompt, Footer, CleanSheet and SelectXi (each
+-│                            # with its Row and Art; GameParts and GameRow are shared)
++│                            # StartDatePrompt, Footer, Medal, Burst (the confetti),
++│                            # CleanSheet and SelectXi (each with its Row and Art;
++│                            # GameParts and GameRow are shared)
+ ├── metrics/                 # the learner dashboard and the job that feeds it
+ │   ├── model.js             #   counts → days → summaries, the Friday digest (pure)
+ │   ├── goatcounter.js       #   GoatCounter API client (paging, rate limits)
+@@ -503,11 +507,11 @@ scripts it does not cover, such as Arabic):
+ | Token | Hex | Use |
+ | --- | --- | --- |
+ | Deep Navy | `#03134F` / `#020B33` | hero banner, dark-mode surfaces |
+-| Cobalt | `#0452F0` (`#0345C9` for small text) | primary brand blue, CTAs, focus ring |
+-| Lime | `#C4E878` / `#DAF2A7` | signature accent, chips, current-week highlight, focus ring on navy |
++| Cobalt | `#0452F0` (`#0345C9` for small text) | primary brand blue, CTAs, focus ring, the status card and *Catch up first* when behind |
++| Lime | `#C4E878` / `#DAF2A7` | signature accent, chips, current-week highlight, focus ring on navy and cobalt, the medal |
+ | Violet | `#5F3DC4` | graded-milestone alerts, exams |
+ | Green | `#02B75E` | integrated projects, completed weeks |
+-| Amber | `#EAB308` | graded tests |
++| Amber | `#EAB308` | graded tests, the small *overdue* and *weeks behind* labels |
+ | Ink | `#1C1F2A` | body text on light |
+ | Off-white | `#F8F8F8` | page background (light) |
+ 
+@@ -516,11 +520,12 @@ official assets from alxafrica.com (this is an internal ALX learner tool).
+ 
+ Built for **375px+** smartphone browsers: 44px minimum tap targets, safe-area
+ insets, WCAG-AA text contrast in both themes, `prefers-reduced-motion` support,
+-and a theme-aware focus ring: cobalt on light surfaces, lime on navy ones (the
+-hero is navy in both themes; mark such a surface `on-navy`). Native controls
+-follow the app's theme, not the phone's. Each setup step hands focus to the
+-next card's heading, and the milestone dialogue keeps focus inside it and hands
+-it back when it closes.
++and a theme-aware focus ring: cobalt on light surfaces, lime on navy and cobalt
++ones. The hero is navy in both themes: mark such a surface `on-navy`. The status
++card of a learner who is behind is cobalt in both: `on-cobalt`, which also gives
++whatever sits on it the `on-cobalt:` variant. Native controls follow the app's
++theme, not the phone's. Each setup step hands focus to the next card's heading,
++and the milestone dialogue keeps focus inside it and hands it back when it closes.
+ 
+ ---
+ 
 diff --git a/src/App.a11y.test.js b/src/App.a11y.test.js
 index db02292..3064ff5 100644
 --- a/src/App.a11y.test.js
