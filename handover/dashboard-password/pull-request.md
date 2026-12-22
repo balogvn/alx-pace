@@ -30,14 +30,13 @@ The dashboard reads `metrics.json` from the public `metrics` branch, so a passwo
 - **Deleting the secret by mistake never makes the numbers public.** The run turns red and publishes nothing, the Slack report included, until it is put back.
 - **A forgotten password can't be looked up, only replaced.** Set a new one and run the workflow: the numbers are collected again from GoatCounter. It still has them all unless *Data retention in days*, in its settings, has been changed from 0. The README has the steps for this and for taking the password off.
 
-## Other branches
+## Another open branch
 
-- It merges cleanly with #27, the Clean Sheet count, in either order. All tests pass with both.
 - If `kayode/sheets-export` is merged later, its `sheets.mjs` needs to read the file with `readMetrics` from `scripts/metrics/io.mjs`. Otherwise it finds nothing to send once the numbers are locked.
 
 ## Checks
 
-- `lint`, `test` (966 passed, 17 of them new), `parser:check` and `build` pass.
+- `lint`, `test` (978 passed, 17 of them new), `parser:check` and `build` pass.
 - The workflow's own steps, run against a throwaway repository with GoatCounter and Slack answered locally: adding the password in the same run as a Slack report, the next morning, losing the secret, changing the password, and taking it off.
 - The production build with the real numbers shows the same words and figures from the locked file as from the public one.
 - The password card in a real browser at 320, 375, 1024 and 1280px, by touch and by keyboard.
